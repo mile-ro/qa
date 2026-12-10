@@ -1,0 +1,7 @@
+node_modules/
+results/
+test-results/
+playwright-report/
+stack/logs/
+fixtures/big.jpg
+*.log
