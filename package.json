@@ -1,0 +1,12 @@
+{
+  "name": "milero-qa",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fixtures": "node tools/make-fixtures.mjs",
+    "test": "bash run.sh"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}
