@@ -1,8 +1,8 @@
-import { Actor, newLetter, newOwner, upload } from "../support/api";
+import { Actor, newLetter, newOwner } from "../support/api";
 import { OPEN, REGION } from "../support/env";
 import { resetServerTime, setServerTime } from "../support/infra";
 import { expect, recordApi, test } from "../support/ui";
-import { attachPhoto, avgColorOf, deliveriesOf, fixture, letterRow } from "../support/c-helpers";
+import { attachPhoto, avgColorOf, deliveriesOf, letterRow } from "../support/c-helpers";
 
 /**
  * c 범위 중 서버 시각을 옮겨야 하는 케이스(12/25 개봉 · 0시 경계).
@@ -77,22 +77,6 @@ test.describe("개봉 화면의 사진 (서버 시각 이동)", () => {
     expect(opened.status).toBe(200);
     expect(opened.body.photo).toBeNull();
     expect(opened.body.content).toBe("사진 삭제 후 보존");
-  });
-
-  test("[TC-240] 스티커 뒤 트리로 바꿔 봉인한 편지는 개봉 응답·화면에 트리, 옛 스티커는 안 보임", async ({ page }) => {
-    await resetServerTime();
-    const o = await newOwner("민지");
-    const l = await newLetter(o.map.milemapId, { content: "트리로", region: REGION.마포구 });
-    const st = await upload(l.b, l.letterId, "ENVELOPE_IMAGE", fixture("transparent.png"), "image/png");
-    await l.b.patch(l.letterId, { envelopeImageKey: st.key, envelopeDesign: "PHOTO" });
-    await l.b.patch(l.letterId, { envelopeDesign: "TREE" });
-    await l.b.seal(l.letterId);
-    await setServerTime(AFTER_OPEN);
-    await openViewerAsOwner(page, o.token);
-    await expect(page.getByText("트리로")).toBeVisible();
-    await expect(page.locator(`img[src*="${st.key}"]`), "개봉 화면에 옛 스티커 없음").toHaveCount(0);
-    const opened = await o.a.open(l.letterId);
-    expect(opened.body.envelopeDesign).toBe("TREE");
   });
 
   test("[TC-139] 4분 안에 다시 열면 응답을 재사용, 4분이 지나면 새로 받고, 사진이 계속 깨져도 편지는 남는다", async ({ page }) => {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { Actor, newLetter, newOwner, upload } from "../support/api";
 import { OPEN, REGION } from "../support/env";
 import { resetServerTime, setServerTime } from "../support/infra";
-import { expect, test } from "../support/ui";
+import { expect, shareTitle, test } from "../support/ui";
 import { asBrowser, canvasTexts, clipboard, fakeClipboard, fakeWebShare, recordCanvasText, shares } from "../support/b-helpers";
 
 /**
@@ -17,7 +17,7 @@ test.afterEach(async () => {
 });
 
 test.describe("12/25 도착 카드 C06-s", () => {
-  test("[TC-077,TC-078] 도착 카드: 「편지 N통 도착」·서비스 주소, 링크는 /?from=story, 본문·사진·관리 토큰 없음", async ({ page, browser }) => {
+  test("[TC-077,TC-078] 도착 카드: 「3명의 요정이 찾아왔어요」, 링크는 /c/ 공유 링크, 본문·사진·관리 토큰 없음", async ({ page, browser }) => {
     await recordCanvasText(page);
     await fakeClipboard(page, "none");
     const { map, token } = await newOwner("민지", REGION.마포구, asBrowser(page));
@@ -36,36 +36,36 @@ test.describe("12/25 도착 카드 C06-s", () => {
     await page.goto("/map");
     await expect(page).toHaveURL(/\/map\/open/);
     await page.getByRole("button", { name: "스토리에 자랑하기" }).click();
-    await expect(page.getByRole("img", { name: "편지 3통, 민지의 마일맵에 도착했어요" })).toBeVisible();
+    await expect(shareTitle(page)).toHaveText("친구들에게 자랑하기");
+    await expect.poll(async () => (await canvasTexts(page)).join(" | ").replace(/\s/g, "")).toContain("요정이찾아왔어요");
     const texts = (await canvasTexts(page)).join(" | ");
-    expect(texts).toContain("편지 3통");
-    expect(texts).toMatch(/milero\.kr/);
+    expect(texts).toMatch(/3\s*명/);
     // TC-078: 내용 미포함
     expect(texts).not.toContain(secret);
     expect(texts).not.toContain(token);
     expect(texts).not.toMatch(/\/m\/|\/letters\/|qa-private/);
-    await page.getByRole("button", { name: "링크 복사" }).click();
-    await expect(page.getByText("링크 복사 완료")).toBeVisible();
+    await page.getByRole("button", { name: "링크만 복사" }).click();
+    await expect(page.getByText("링크를 복사했어요")).toBeVisible();
     const link = (await clipboard(page)).at(-1)!;
-    expect(new URL(link).pathname + new URL(link).search).toBe("/?from=story");
+    expect(new URL(link).pathname).toBe(`/c/${map.milemapId}`);
+    expect(new URL(link).searchParams.get("utm_source")).toBe("copy");
     for (const c of await clipboard(page)) {
       expect(c).not.toContain(token);
-      expect(c).not.toContain(map.milemapId);
       for (const id of ids) expect(c).not.toMatch(new RegExp(`/letters/${id}\\b`));
     }
-    // 새 프로필로 열면 랜딩, 편지·관리 권한 없음
+    // 새 프로필로 열면 친구 화면, 편지·관리 권한 없음
     const ctx = await browser.newContext();
     const other = await ctx.newPage();
-    await other.goto(link);
-    await expect(other).toHaveURL(/\/\?from=story$/);
+    await other.goto(`http://localhost:3100${new URL(link).pathname}${new URL(link).search}`);
+    await expect(other.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
     await expect(other.getByText(secret)).toHaveCount(0);
-    const me = await other.request.get("/api/me");
+    const me = await other.request.get("http://localhost:3100/api/me");
     expect([200, 401]).toContain(me.status());
     if (me.status() === 200) expect((await me.json()).milemapId).toBeNull();
     await ctx.close();
   });
 
-  test("[TC-081] C06-s 「인스타 스토리에 올리기」 한 번에 /?from=story 복사 + 카드 파일 공유창", async ({ page }) => {
+  test("[TC-081] 도착 카드 「카드 저장하기」를 누르면 카드 그림 파일로 공유창이 열린다", async ({ page }) => {
     await fakeWebShare(page, "ok");
     await fakeClipboard(page, "none");
     const { map } = await newOwner("민지", REGION.마포구, asBrowser(page));
@@ -75,9 +75,11 @@ test.describe("12/25 도착 카드 C06-s", () => {
     await expect(page).toHaveURL(/\/map\/open/);
     await page.getByRole("button", { name: "스토리에 자랑하기" }).click();
     await page.getByRole("button", { name: "인스타 스토리에 올리기" }).click();
+    await page.getByRole("button", { name: "카드 저장하기" }).click();
     await expect.poll(async () => (await shares(page)).length).toBe(1);
     expect((await shares(page))[0].files[0].type).toBe("image/png");
-    expect((await clipboard(page)).at(-1)).toMatch(/\/\?from=story$/);
+    await page.getByRole("button", { name: "링크 복사" }).click();
+    await expect.poll(async () => (await clipboard(page)).at(-1)).toMatch(/\/c\/.*utm_source=instagram/);
   });
 });
 

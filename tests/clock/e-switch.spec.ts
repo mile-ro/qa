@@ -1,7 +1,7 @@
 import { newLetter, newOwner } from "../support/api";
 import { OPEN, REGION } from "../support/env";
 import { resetServerTime, setServerTime, sql } from "../support/infra";
-import { expect, pickRegion, test } from "../support/ui";
+import { closeArrival, expect, focusElf, letterCount, ownerMenu, sendLetterUI, sentPanel, test } from "../support/ui";
 import { attachPhoto, deliveriesOf, fixture, startWriting } from "../support/c-helpers";
 import { asOwner, COLLECTING, countRequests, extraPage, fetchWithServerDate, firstOpenedAt, letterStatus, ownerWithSealed, serverNowMs, useServerDate, waitServerPast } from "../support/e-helpers";
 
@@ -25,13 +25,13 @@ test.describe("0시 자동 전환 (화면)", () => {
     const docs: string[] = []; // 문서(새로고침) 요청만. 클라이언트 이동은 안 셈
     page.on("request", (r) => r.isNavigationRequest() && r.frame() === page.mainFrame() && docs.push(r.url()));
     await page.goto("/map");
-    await expect(page.getByRole("heading", { name: "민지의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
     await expect(timer(page)).toBeVisible();
-    await expect(timer(page), "카운트다운이 서버 시각(23:59:5x) 기준").toHaveAttribute("aria-label", /오픈까지 00:00:\d\d$/);
+    await expect(timer(page), "카운트다운이 서버 시각(23:59:5x) 기준").toHaveAttribute("aria-label", /오픈까지 0일 0시간 0분 \d+초$/);
     // 새로고침 없이 기다림
     await expect(page, "정각에 자동 재조회 → C05").toHaveURL(/\/map\/open$/, { timeout: 30_000 });
     await expect(page.getByRole("button", { name: "편지 열기" })).toBeVisible();
-    await expect(page.getByText(/1\s*통의 편지가 도착했어요/)).toBeVisible();
+    await expect(page.getByText(/1명의 요정이 내 섬에\s*찾아왔어요/)).toBeVisible();
     expect(await serverNowMs(), "전환은 서버 정각 뒤에").toBeGreaterThanOrEqual(Date.parse(OPEN));
     expect(docs, "사용자 새로고침 없이(문서 요청은 처음 /map 한 번)").toHaveLength(1);
   });
@@ -43,7 +43,7 @@ test.describe("0시 자동 전환 (화면)", () => {
     await useServerDate(page);
     await page.goto(`/c/${map.milemapId}`);
     await expect(page.getByRole("button", { name: "편지 쓰기" }), "정각 전에는 편지 쓰기").toBeVisible();
-    await expect(timer(page)).toHaveAttribute("aria-label", /오픈까지 00:00:\d\d$/);
+    await expect(timer(page)).toHaveAttribute("aria-label", /오픈까지 0일 0시간 0분 \d+초$/);
     await waitServerPast(OPEN);
     await expect(page.getByText(/편지를 받는 시간이\s*끝났어요/), "같은 탭에서 닫힘 안내").toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole("button", { name: "편지 쓰기" })).toHaveCount(0);
@@ -85,11 +85,8 @@ test.describe("0시 자동 전환 (화면)", () => {
     const body = await startWriting(page, map.milemapId, "민지");
     await body.fill("정각 직전 봉인");
     await page.getByRole("button", { name: "다 썼어요" }).click();
-    await page.getByRole("button", { name: /에 담기$/ }).first().click();
-    await pickRegion(page, "해운대", /부산 해운대구/);
-    await page.getByRole("button", { name: "다음" }).click();
-    await page.getByRole("button", { name: "봉인하기" }).click();
-    const sent = page.getByRole("heading", { name: /민지 마일맵에\s*내 편지가 떴어요/ });
+    await sendLetterUI(page);
+    const sent = sentPanel(page);
     await expect(sent).toBeVisible();
     expect(await serverNowMs(), "봉인이 정각 전에 끝나야 함(준비가 너무 느림)").toBeLessThan(Date.parse(OPEN));
     await waitServerPast(OPEN, 120_000);
@@ -100,8 +97,35 @@ test.describe("0시 자동 전환 (화면)", () => {
     // 다시 가 보면 정각 이후 지도
     await page.goto(`/c/${map.milemapId}`);
     await expect(page.getByText(/편지를 받는 시간이\s*끝났어요/)).toBeVisible();
-    await expect(page.getByText("편지 1통")).toBeVisible();
+    await expect(letterCount(page, 1)).toBeVisible();
   });
+});
+
+test.describe("창을 열어 둔 채 0시", () => {
+  const states: [string, (page: import("@playwright/test").Page, nick: string) => Promise<void>][] = [
+    ["편지 알림", async (p) => { await expect(p.getByRole("button", { name: "마일섬에서 보기" })).toBeVisible(); }],
+    ["메뉴", async (p) => { await closeArrival(p); await ownerMenu(p).click(); await expect(p.getByRole("dialog")).toBeVisible(); }],
+    ["새로 받기 창", async (p) => { await closeArrival(p); await ownerMenu(p).click(); await p.getByRole("button", { name: /관리 링크 새로 받기/ }).click(); await expect(p.getByRole("alertdialog").getByText("예전 링크는 바로 막혀요")).toBeVisible(); }],
+    ["편지 받기", async (p) => { await closeArrival(p); await p.getByRole("button", { name: "편지 받기" }).click(); await expect(p.getByRole("button", { name: "링크만 복사" })).toBeVisible(); }],
+    ["인스타 안내", async (p) => { await closeArrival(p); await p.getByRole("button", { name: "편지 받기" }).click(); await p.getByRole("button", { name: "인스타 스토리에 올리기" }).click(); await expect(p.getByRole("button", { name: "링크 복사" })).toBeVisible(); }],
+    ["마일스톤 장식", async (p) => { await closeArrival(p); await p.getByRole("button", { name: /장식 보기$/ }).click(); await expect(p.getByRole("region", { name: "마일스톤 장식" })).toBeVisible(); }],
+    ["요정에 다가감", async (p, nick) => { await closeArrival(p); await focusElf(p, nick); }],
+  ];
+  for (const [name, open] of states) {
+    test(`[TC-268] ${name}: 열어 둔 채 0시가 되면 오픈 화면으로`, async ({ page }) => {
+      const { token, letters } = await ownerWithSealed([{ content: "창 열어 둔 0시" }]);
+      await setServerTime("2026-12-24T23:59:38+09:00");
+      await useServerDate(page);
+      await asOwner(page, token);
+      await page.goto("/map");
+      await open(page, letters[0].nickname);
+      expect(await serverNowMs(), "준비가 정각 전에 끝나야 함").toBeLessThan(Date.parse(OPEN));
+      await expect(page).toHaveURL(/\/map\/open$/, { timeout: 45_000 });
+      await expect(page.getByRole("button", { name: "편지 열기" })).toBeVisible();
+      await page.getByRole("button", { name: "편지 열기" }).click(); // 남은 창에 가리지 않고 눌림
+      await expect(page.getByText("창 열어 둔 0시")).toBeVisible();
+    });
+  }
 });
 
 test.describe("0시 경계 (API)", () => {
@@ -192,8 +216,8 @@ test.describe("기기 시계 · 시간대 · 재조회", () => {
     }
     // 정각 전: 기기 시계로 조기 개봉하지 않음
     for (const { tz, page } of pages) {
-      await expect(page.getByRole("heading", { name: "민지의 마일맵" }), tz).toBeVisible();
-      await expect(page.getByRole("timer"), `${tz}: 서버 기준 카운트다운`).toHaveAttribute("aria-label", /오픈까지 00:00:[0-5]\d$/);
+      await expect(page.getByRole("heading", { name: "민지의 마일섬" }), tz).toBeVisible();
+      await expect(page.getByRole("timer"), `${tz}: 서버 기준 카운트다운`).toHaveAttribute("aria-label", /오픈까지 0일 0시간 0분 \d+초$/);
     }
     expect(await serverNowMs()).toBeLessThan(Date.parse(OPEN));
     for (const { tz, page } of pages) expect(page.url(), `${tz}: 정각 전에는 /map`).not.toMatch(/\/map\/open/);
@@ -209,8 +233,8 @@ test.describe("기기 시계 · 시간대 · 재조회", () => {
     for (const { ctx } of pages) await ctx.close();
   });
 
-  test("[TC-170] 정각 첫 재조회가 실패하거나 COLLECTING 이어도 뒤이은 재조회로 C05, 재조회는 끝없이 이어지지 않는다", async ({ page, browser }) => {
-    test.setTimeout(150_000);
+  test("[TC-170] 정각 첫 재조회가 실패하거나 COLLECTING 이어도 뒤이은 재조회로 C05, 1분쯤 뒤부터는 30초 간격으로 계속 받는다", async ({ page, browser }) => {
+    test.setTimeout(300_000); // 1분 뒤에도 30초마다 계속 받아서(frontend#197) 브라우저 시계를 4분 넘기는 데 오래 걸려요
     const { token, map } = await ownerWithSealed([{ content: "재조회 QA" }]);
     await setServerTime("2026-12-24T23:59:54+09:00");
     await useServerDate(page);
@@ -230,11 +254,11 @@ test.describe("기기 시계 · 시간대 · 재조회", () => {
       return route.fulfill({ response: res, headers });
     });
     await page.goto("/map");
-    await expect(page.getByRole("heading", { name: "민지의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
     await expect(page, "사용자 새로고침 없이 후속 재조회로 C05").toHaveURL(/\/map\/open$/, { timeout: 40_000 });
     expect(ready, "실패 · COLLECTING 응답을 거쳤음").toBe(3);
 
-    // 끝없이 이어지지 않음: 정각 뒤(서버는 이미 0시 넘음)에도 계속 COLLECTING 만 오는 경우, 브라우저 시계를 앞당겨 재조회 횟수가 멈추는지
+    // 정각 뒤(서버는 이미 0시 넘음)에도 계속 COLLECTING 만 오는 경우: 처음 약 1분은 3초 간격, 그 뒤엔 30초 간격으로 계속(frontend#197)
     const { ctx, page: p2 } = await extraPage(browser);
     await p2.clock.install({ time: await serverNowMs() });
     await useServerDate(p2);
@@ -247,14 +271,16 @@ test.describe("기기 시계 · 시간대 · 재조회", () => {
     });
     const gets = countRequests(p2, "GET", mapPath);
     await p2.goto("/map");
-    await expect(p2.getByRole("heading", { name: "민지의 마일맵" })).toBeVisible();
+    await expect(p2.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
     await p2.clock.runFor(5_000);
     await p2.clock.runFor(120_000);
     const n1 = gets();
     await p2.clock.runFor(120_000);
     const n2 = gets();
     expect(n1, "정각 뒤 재조회가 있었음").toBeGreaterThan(2);
-    expect(n2, "자동 재조회는 멈춤(무한 반복 없음)").toBe(n1);
+    // 2분 동안 30초 간격이면 4번 안팎. 3초 간격(40번)으로 몰리지 않고, 멈추지도 않음
+    expect(n2 - n1, "1분 뒤엔 30초 간격으로 계속 받음").toBeGreaterThanOrEqual(3);
+    expect(n2 - n1, "1분 뒤엔 30초 간격으로 계속 받음").toBeLessThanOrEqual(5);
     await ctx.close();
   });
 
@@ -266,7 +292,7 @@ test.describe("기기 시계 · 시간대 · 재조회", () => {
     const opens = countRequests(page, "POST", /\/api\/letters\/\d+\/open$/);
     await page.goto("/map/open");
     await expect(page).toHaveURL(/\/map$/);
-    await expect(page.getByRole("heading", { name: "민지의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
     await expect(page.getByRole("timer")).toBeVisible();
     await expect(page.getByText("미리 보기 금지 QA")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "편지 열기" })).toHaveCount(0);

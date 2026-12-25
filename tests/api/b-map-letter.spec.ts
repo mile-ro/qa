@@ -139,19 +139,18 @@ test.describe("편지 시작·랜덤 닉네임 (API)", () => {
     expect((await b.getLetter(lc.letterId)).body.content).toBe("C용");
   });
 
-  test("[TC-087] 봉인 뒤 다시 쓰면 새 초안, 기존 편지 보존, 지도 수 +1", async () => {
+  // 12/24 backend#101: 한 사람(같은 세션)은 한 마일섬에 한 통만. 두 번째 초안은 409 ALREADY_WROTE
+  test("[TC-087] 봉인 뒤 같은 섬에 다시 쓰면 409 ALREADY_WROTE, 기존 편지 보존, 지도 수 그대로", async () => {
     const { a, map } = await newOwner();
     const first = await newLetter(map.milemapId, { content: "첫 편지", region: REGION.해운대구, seal: true });
     expect((await a.getMap(map.milemapId)).body.letterCount).toBe(1);
     const r = await first.b.createLetter({ milemapId: map.milemapId });
-    expect(r.status).toBe(201);
-    expect(r.body.letterId).not.toBe(first.letterId);
-    expect((await first.b.patch(r.body.letterId, { content: "두 번째 편지", sigunguCode: REGION.해운대구 })).status).toBe(204);
-    expect((await first.b.seal(r.body.letterId)).status).toBe(200);
+    expect(r.status, r.text).toBe(409);
+    expect(r.body).toMatchObject({ code: "ALREADY_WROTE", message: "이 마일맵에는 이미 편지를 보냈습니다." });
     const old = await first.b.getLetter(first.letterId);
     expect(old.body).toMatchObject({ content: "첫 편지", status: "SEALED" });
-    expect((await first.b.getLetter(r.body.letterId)).body.content).toBe("두 번째 편지");
-    expect((await a.getMap(map.milemapId)).body.letterCount).toBe(2);
+    expect((await a.getMap(map.milemapId)).body.letterCount).toBe(1);
+    expect(lettersOfMap(map.milemapId).filter((l) => l.status === "DRAFT"), "새 초안이 생기지 않음").toHaveLength(0);
   });
 
   test("[TC-089,TC-090] 25통은 서로 다른 풀 이름, 26번째도 성공, 소진 뒤 다시 뽑기는 직전 이름과 다름", async () => {
@@ -195,7 +194,27 @@ test.describe("편지 시작·랜덤 닉네임 (API)", () => {
       expect(g.body.senderNickname).toBe(rerolled[i].body.senderNickname);
     }
     const all = rerolled.map((r) => r.body.senderNickname);
-    test.info().annotations.push({ type: "닉네임 중복", description: `동시 뽑기 결과 ${all.join(",")} (중복 ${all.length - new Set(all).size}건, 허용 여부는 팀 확인 필요)` });
+    // 12/16 명세 7장 7): 동시에 만들면 이름이 겹칠 수 있고, 겹쳐도 실패가 아니에요. 몇 건 겹쳤는지만 남겨요
+    test.info().annotations.push({ type: "닉네임 중복", description: `동시 뽑기 결과 ${all.join(",")} (중복 ${all.length - new Set(all).size}건, 명세상 허용)` });
+  });
+
+  test("[TC-256] 랜드마크 해금 점수: 서울 10명 10통 + 수원 장안·권선 각 1통 → 주인·친구 모두 unlockScore 3", async () => {
+    test.setTimeout(120_000);
+    const { a, map } = await newOwner("QA해금", REGION.마포구);
+    // 서울은 구가 달라도 한 시·군, 수원 장안구·권선구는 수원시 하나. 서울은 보낸 사람이 10명이라 1점 더
+    const seoul = [REGION.마포구, REGION.강남구, REGION.서울중구];
+    for (let i = 0; i < 10; i++) await newLetter(map.milemapId, { content: `서울 ${i + 1}`, region: seoul[i % 3], seal: true });
+    await newLetter(map.milemapId, { content: "수원 장안", region: "41111", seal: true });
+    await newLetter(map.milemapId, { content: "수원 권선", region: "41113", seal: true });
+    // 봉인하지 않은 초안은 세지 않아요
+    await newLetter(map.milemapId, { content: "초안", region: REGION.해운대구 });
+    const owner = await a.getMap(map.milemapId);
+    const friend = await (await Actor.fresh("friend")).getMap(map.milemapId);
+    expect(owner.status).toBe(200);
+    expect(friend.status).toBe(200);
+    expect(owner.body.letterCount, "봉인한 12통만 셈").toBe(12);
+    expect(owner.body.unlockScore, "주인").toBe(3);
+    expect(friend.body.unlockScore, "친구도 같은 값").toBe(3);
   });
 
   test("[TC-092] 주인이 자기 지도에 초안 생성 → 403 MAILBOX_OWNER_CANNOT_WRITE, 초안 없음", async () => {

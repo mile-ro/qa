@@ -2,12 +2,12 @@ import type { Page } from "@playwright/test";
 import { Actor, MISSING_UUID, newLetter, newOwner } from "../support/api";
 import { REGION } from "../support/env";
 import { resetServerTime, setServerTime } from "../support/infra";
-import { expect, test } from "../support/ui";
+import { closeArrival, closingMilo, expect, expectRead, focusElf, letterPopup, manageCard, passClosingMilo, readCount, rereadLetter, saveManageCardUI, test } from "../support/ui";
 import { attachPhoto } from "../support/c-helpers";
 import { hideLetter } from "../support/b-helpers";
 import { pasteManage } from "../support/a-helpers";
 import { collectPageErrors } from "../support/d-helpers";
-import { AFTER_OPEN, asOwner, COLLECTING, countRequests, dragMapTo, extraPage, firstOpenedAt, ownerWithSealed, teamKm, useServerDate } from "../support/e-helpers";
+import { AFTER_OPEN, asOwner, COLLECTING, countRequests, extraPage, firstOpenedAt, ownerWithSealed, useServerDate } from "../support/e-helpers";
 
 /**
  * e 범위: 정각 이후 도착 · 개봉 뷰어 C05 · C06 · C07 (TC-175~193). clock 프로젝트에서 한 줄로 돌려요.
@@ -17,9 +17,8 @@ test.afterEach(async () => {
   await resetServerTime();
 });
 
-const progress = (page: Page) => page.getByRole("progressbar", { name: "읽은 편지" });
 const PHOTO = (page: Page) => page.getByRole("img", { name: "편지에 붙인 사진" });
-const allRead = (page: Page, n: number) => page.getByRole("heading", { name: new RegExp(`${n}통,\\s*다 읽었어요`) });
+const next = (page: Page) => page.getByRole("button", { name: /^(다음 편지|다 읽었어요)$/ });
 
 /** 주인 브라우저로 C05 까지 */
 async function toC05(page: Page, token: string) {
@@ -36,15 +35,6 @@ async function viewerOrder(me: Actor, milemapId: string): Promise<number[]> {
   return (m.body.pins as { letterId: number | null }[]).flatMap((p) => (p.letterId === null ? [] : [p.letterId]));
 }
 
-async function swipe(page: Page, dir: "left" | "right") {
-  const [from, to] = dir === "left" ? [320, 80] : [80, 320];
-  await page.mouse.move(from, 420);
-  await page.mouse.down();
-  await page.mouse.move((from + to) / 2, 422, { steps: 4 });
-  await page.mouse.move(to, 424, { steps: 4 });
-  await page.mouse.up();
-}
-
 test.describe("C05 도착", () => {
   test("[TC-175] 봉인 0통이면 「도착한 편지가 없어요」, 빈 뷰어를 열지 않고 지도로 간 뒤 0통 화면을 반복하지 않는다", async ({ page }) => {
     await setServerTime(COLLECTING);
@@ -53,27 +43,33 @@ test.describe("C05 도착", () => {
     await toC05(page, token);
     await expect(page.getByText("도착한 편지가 없어요")).toBeVisible();
     await expect(page.getByRole("button", { name: "편지 열기" }), "빈 뷰어를 여는 버튼 없음").toHaveCount(0);
-    await expect(progress(page)).toHaveCount(0);
-    await page.getByRole("button", { name: "내 마일맵으로" }).click();
+    await expect(readCount(page)).toHaveCount(0);
+    await page.getByRole("button", { name: "내 마일섬으로" }).click();
     await expect(page).toHaveURL(/\/map$/);
-    await expect(page.getByRole("heading", { name: "민지의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
     // 같은 브라우저로 다시 접속
     await page.goto("/map");
-    await expect(page.getByRole("heading", { name: "민지의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
     await page.waitForTimeout(1_500);
     expect(page.url(), "0통 화면을 반복하지 않음").toMatch(/\/map$/);
     await expect(page.getByText("도착한 편지가 없어요")).toHaveCount(0);
   });
 
-  test("[TC-176] 편지 수 2 와 가장 먼 출발지(부산 해운대구) · 팀 시군구 거리 표기", async ({ page }) => {
-    const { token } = await ownerWithSealed([{ content: "서울 중구에서", region: REGION.서울중구 }, { content: "해운대에서", region: REGION.해운대구 }], "민지", REGION.마포구);
+  test("[TC-176] 메리 크리스마스 · 2명의 요정, 섬의 요정은 각자 고른 옷", async ({ page }) => {
+    await setServerTime(COLLECTING);
+    const { token, map } = await newOwner("민지", REGION.마포구);
+    for (const [region, design] of [[REGION.서울중구, "MILO_SANTA"], [REGION.해운대구, "MILO_SNOWMAN"]] as const) {
+      const l = await newLetter(map.milemapId, { content: design, region });
+      expect((await l.b.patch(l.letterId, { envelopeDesign: design })).status).toBe(204);
+      expect((await l.b.seal(l.letterId)).status).toBe(200);
+    }
     await setServerTime(AFTER_OPEN);
-    await toC05(page, token);
-    await expect(page.getByText(/2\s*통의 편지가 도착했어요/)).toBeVisible();
-    const km = teamKm(REGION.마포구, REGION.해운대구);
-    expect(km, "해운대가 서울 중구보다 멀어요").toBeGreaterThan(teamKm(REGION.마포구, REGION.서울중구));
-    // 화면은 시·도 짧은 이름(부산)으로 지역을 보여요(OpenPage.tsx sidoShortLabel)
-    await expect(page.getByText(`가장 먼 편지는 부산에서 ${km.toLocaleString()}km 건너왔어요`), `가장 먼 출발지 부산(해운대구) ${km}km`).toBeVisible();
+    const me = await toC05(page, token);
+    await expect(page.getByText("메리 크리스마스!")).toBeVisible();
+    await expect(page.getByText(/2명의 요정이 내 섬에\s*찾아왔어요/)).toBeVisible();
+    const pins = (await me.getMap(map.milemapId)).body.pins as { envelopeDesign: string }[];
+    expect(pins.map((p) => p.envelopeDesign).sort()).toEqual(["MILO_SANTA", "MILO_SNOWMAN"]);
+    await test.info().attach("도착 화면(옷은 그림으로 확인)", { body: await page.screenshot(), contentType: "image/png" });
   });
 });
 
@@ -91,7 +87,7 @@ test.describe("C06 편지 보기", () => {
     await expect(page.getByText("도착 QA")).toBeVisible();
     await expect(page.getByText("To. 민지")).toBeVisible();
     await expect(page.getByText(`From. ${l.nickname}`), "보낸 이름(닉네임)").toBeVisible();
-    await expect(page.getByText("부산 해운대구에서"), "출발 지역").toBeVisible();
+    await expect(page.getByRole("dialog", { name: "받은 편지" }).getByText("부산 해운대구"), "출발 지역").toBeVisible();
     await expect(PHOTO(page)).toBeVisible();
     const style = (await PHOTO(page).getAttribute("style")) ?? "";
     expect(style, "사진 배치 x·y").toContain("object-position: 10% 20%");
@@ -102,9 +98,9 @@ test.describe("C06 편지 보기", () => {
     expect(r.body.departureSigunguCode).toBe(REGION.해운대구);
     expect(r.body.arrivalSigunguCode).toBe(REGION.마포구);
     expect(r.body.departedAt).toBeTruthy();
-    await expect(page.getByText("마지막 편지예요. 한 번 더 넘기면 다 읽어요")).toBeVisible();
-    await page.keyboard.press("ArrowRight");
-    await expect(allRead(page, 1)).toBeVisible();
+    await expectRead(page, 1, 1);
+    await page.getByRole("button", { name: "다 읽었어요" }).click();
+    await expect(closingMilo(page)).toBeVisible();
   });
 
   test("[TC-178] 사진 없는 편지는 본문이 바로 읽히고 빈 사진 오류가 없으며 API photo 는 null", async ({ page }) => {
@@ -125,7 +121,7 @@ test.describe("C06 편지 보기", () => {
     expect(r.body.photo).toBeNull();
   });
 
-  test("[TC-179] 탭 · 스와이프 · 화살표로 이전 · 다음 편지와 진행도가 맞고, 긴 본문은 세로로 끝까지 읽힌다", async ({ page }) => {
+  test("[TC-179] 「‹ ›」 · 화살표 키로 이전 · 다음 편지, 「2/3」은 읽은 만큼만 늘고, 긴 본문은 세로로 끝까지 읽힌다", async ({ page }) => {
     const long = ["셋", ...Array.from({ length: 45 }, (_, i) => `긴 본문 ${i + 1}번째 줄`), "셋 끝"].join("\n");
     const { token, map, letters } = await ownerWithSealed([{ content: "하나" }, { content: "둘" }, { content: long }]);
     await setServerTime(AFTER_OPEN);
@@ -134,38 +130,31 @@ test.describe("C06 편지 보기", () => {
     const order = (await viewerOrder(me, map.milemapId)).map((id) => text.get(id)!);
     expect(order.sort()).toEqual(["둘", "셋", "하나"]);
     const ordered = (await viewerOrder(me, map.milemapId)).map((id) => text.get(id)!);
-    const at = async (i: number, how: string) => {
-      await expect(progress(page), `${how}: 진행도 ${i + 1}`).toHaveAttribute("aria-valuenow", String(i + 1));
-      await expect(page.getByText(ordered[i], { exact: ordered[i] !== "셋" }).first(), `${how}: ${ordered[i]}`).toBeVisible();
-      await page.waitForTimeout(300); // 넘긴 뒤 250ms 탭 막힘
+    const at = async (i: number, read: number, how: string) => {
+      await expectRead(page, 3, read, `${how}: 읽은 만큼 ${read}/3`);
+      await expect(page.getByText(ordered[i], { exact: true }).or(page.getByText(new RegExp(`^${ordered[i]}\\n`))).first(), `${how}: ${ordered[i]}`).toBeVisible();
+      await expect(next(page), "열리면 다음이 눌림").toBeEnabled();
     };
     await page.getByRole("button", { name: "편지 열기" }).click();
-    await at(0, "처음");
-    await page.getByRole("button", { name: "다음 편지" }).click();
-    await at(1, "탭 다음");
+    await at(0, 1, "처음");
+    await expect(page.getByRole("button", { name: "이전 편지" }), "첫 편지에는 ‹ 없음").toHaveCount(0);
+    await next(page).click();
+    await at(1, 2, "› 버튼");
     await page.getByRole("button", { name: "이전 편지" }).click();
-    await at(0, "탭 이전");
-    await swipe(page, "left");
-    await at(1, "왼쪽 스와이프 = 다음");
-    await swipe(page, "right");
-    await at(0, "오른쪽 스와이프 = 이전");
+    await at(0, 2, "‹ 버튼");
     await page.keyboard.press("ArrowRight");
-    await at(1, "→");
+    await at(1, 2, "→");
     await page.keyboard.press("ArrowLeft");
-    await at(0, "←");
-    // 긴 본문(셋)까지 가서 세로 스크롤로 끝 줄
+    await at(0, 2, "←");
     const target = ordered.indexOf("셋");
-    for (let i = 0; i < target; i++) await page.keyboard.press("ArrowRight");
-    await at(target, "긴 본문");
+    for (let i = 0; i < target; i++) { await page.keyboard.press("ArrowRight"); await at(i + 1, Math.max(2, i + 2), "긴 본문까지"); }
     const last = page.getByText("셋 끝");
     await expect(last).toBeAttached();
-    for (let i = 0; i < 15 && !(await last.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; })); i++) {
-      await page.mouse.move(195, 400);
-      await page.mouse.wheel(0, 400);
-      await page.waitForTimeout(150);
-    }
-    await expect(last, "세로 스크롤로 긴 본문 끝까지 읽힘").toBeInViewport();
-    await expect(progress(page), "세로 스크롤은 넘기기가 아님").toHaveAttribute("aria-valuenow", String(target + 1));
+    const box = (await letterPopup(page).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let i = 0; i < 15; i++) { await page.mouse.wheel(0, 400); await page.waitForTimeout(80); }
+    await expect(page.getByText("긴 본문 45번째 줄"), "세로 스크롤로 긴 본문 끝까지 읽힘").toBeInViewport({ ratio: 0.01 });
+    await expectRead(page, 3, Math.max(2, target + 1), "스크롤은 넘기기가 아님");
   });
 
   test("[TC-180] 처음에서 이전은 안 넘어가고, → 길게 눌러도 한 통만, 마지막에서 빠른 두 번 탭은 완료 한 번", async ({ page }) => {
@@ -175,53 +164,73 @@ test.describe("C06 편지 보기", () => {
     const opens = countRequests(page, "POST", /\/api\/letters\/\d+\/open$/);
     const mapGets = countRequests(page, "GET", new RegExp(`/api/milemaps/${map.milemapId}$`));
     await page.getByRole("button", { name: "편지 열기" }).click();
-    await expect(progress(page)).toHaveAttribute("aria-valuenow", "1");
+    await expectRead(page, 3, 1);
     await page.keyboard.press("ArrowLeft");
     await page.waitForTimeout(300);
-    await expect(progress(page), "처음에서 이전으로 안 넘어감").toHaveAttribute("aria-valuenow", "1");
+    await expectRead(page, 3, 1, "처음에서 이전으로 안 넘어감");
+    await expect(next(page)).toBeEnabled();
+    // 다음 편지가 아직 안 열렸으면 → 를 길게 눌러도 건너뛰지 않아요
+    let release = () => {};
+    const hold = new Promise<void>((r) => { release = r; });
+    await page.route(/\/api\/letters\/\d+\/open$/, async (route) => { await hold; await route.fallback(); });
     for (let i = 0; i < 6; i++) await page.keyboard.down("ArrowRight"); // 두 번째부터 repeat=true
     await page.keyboard.up("ArrowRight");
     await page.waitForTimeout(500);
-    await expect(progress(page), "키 반복으로 여러 통을 건너뛰지 않음").toHaveAttribute("aria-valuenow", "2");
+    await expectRead(page, 3, 2, "안 열린 편지를 건너뛰지 않음");
+    release();
+    await expect(next(page)).toBeEnabled();
     await page.keyboard.press("ArrowRight");
-    await expect(progress(page)).toHaveAttribute("aria-valuenow", "3");
+    await expectRead(page, 3, 3);
     await expect(page.getByText("셋째")).toBeVisible();
-    await page.waitForTimeout(400);
+    await expect(next(page)).toBeEnabled();
     const before = mapGets();
-    await page.getByRole("button", { name: "다 읽었어요" }).dblclick();
-    await expect(allRead(page, 3)).toBeVisible();
+    await next(page).dblclick().catch(() => undefined);
+    await expect(closingMilo(page)).toBeVisible();
     await page.waitForTimeout(1_000);
-    expect(mapGets() - before, "마지막 완료(마일맵 재조회)는 한 번만").toBe(1);
+    expect(mapGets() - before, "마지막 완료(마일섬 재조회)는 한 번만").toBe(1);
     expect(opens(), "세 통을 한 번씩 열었음(건너뛴 편지 없음)").toBe(3);
   });
 
-  test("[TC-181] 다음 편지 열기가 한 번 5xx 면 현재 편지가 남고 안내, 정상 응답 뒤 다음 편지를 읽는다", async ({ page }) => {
-    const { token, map, letters } = await ownerWithSealed([{ content: "편지 가" }, { content: "편지 나" }]);
+  // 12/24 frontend#207: 한 통이 안 열려도 다음 편지로 넘어가요. 못 연 편지가 남으면 마무리 인사 대신 개봉 첫 화면(C05)으로 돌아가요
+  test("[TC-181] 다음 편지 열기가 5xx 면 「편지를 열지 못했어요」, 다음 편지로 넘어갈 수 있고, 못 연 편지가 남으면 C05 로 돌아가 다시 읽는다", async ({ page }) => {
+    const texts = ["편지 가", "편지 나", "편지 다"];
+    const { token, map, letters } = await ownerWithSealed(texts.map((content) => ({ content })));
     await setServerTime(AFTER_OPEN);
     const me = await toC05(page, token);
     const order = await viewerOrder(me, map.milemapId);
-    const contentOf = new Map(letters.map((l, i) => [l.letterId, ["편지 가", "편지 나"][i]]));
-    // 뷰어는 pins 순서로 열어요. 두 번째 열기만 첫 1회 실패
-    let failed = 0;
+    const contentOf = new Map(letters.map((l, i) => [l.letterId, texts[i]]));
+    let failing = true; // 뷰어는 pins 순서로 열어요. 두 번째 편지만 실패
     await page.route(new RegExp(`/api/letters/${order[1]}/open$`), (route) => {
-      if (failed++ === 0) return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "INTERNAL_ERROR", message: "서버에 문제가 생겼습니다. 잠시 후 다시 시도해 주세요." }) });
+      if (failing) return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "INTERNAL_ERROR", message: "서버에 문제가 생겼습니다. 잠시 후 다시 시도해 주세요." }) });
       return route.fallback();
     });
     await page.goto("/map/open");
     await page.getByRole("button", { name: "편지 열기" }).click();
-    const first = page.getByText(contentOf.get(order[0])!, { exact: true });
-    await expect(first).toBeVisible();
+    await expect(page.getByText(contentOf.get(order[0])!, { exact: true })).toBeVisible();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByText("편지를 열지 못했어요"), "실패 안내").toBeVisible();
-    expect.soft(await first.isVisible(), "기대: 실패해도 현재(첫) 편지가 남음. 실제: 진행도가 2로 넘어가 첫 편지 대신 실패 편지지가 보임(LetterViewer.tsx next() 가 열기 성공 전에 index 를 올림)").toBe(true);
-    // 정상화 뒤 다음 편지 읽기(화면이 주는 「다시 열기」로)
-    await page.getByRole("button", { name: "다시 열기" }).click();
-    await expect(page.getByText(contentOf.get(order[1])!, { exact: true }), "정상 응답 뒤 다음 편지").toBeVisible();
-    await expect(progress(page)).toHaveAttribute("aria-valuenow", "2");
+    await expect(page.getByRole("button", { name: "다시 열기" })).toBeVisible();
+    await expect(next(page), "못 연 편지에서도 › 로 넘어갈 수 있음").toBeEnabled();
+    await next(page).click();
+    await expect(page.getByText(contentOf.get(order[2])!, { exact: true }), "세 번째 편지").toBeVisible();
+    await next(page).click(); // 「다 읽었어요」
+    await expect(page.getByRole("button", { name: "편지 열기" }), "못 연 편지가 남아 개봉 첫 화면으로").toBeVisible();
+    await expect(closingMilo(page), "마무리 인사는 안 나옴").toHaveCount(0);
+    expect((await me.getMap(map.milemapId)).body.status, "아직 다 읽지 않음").toBe("READY_TO_OPEN");
+    // 정상화 뒤 다시 읽기
+    failing = false;
+    await page.getByRole("button", { name: "편지 열기" }).click();
+    await expect(page.getByText(contentOf.get(order[0])!, { exact: true })).toBeVisible();
+    await next(page).click();
+    await expect(page.getByText(contentOf.get(order[1])!, { exact: true }), "이번엔 두 번째 편지가 열림").toBeVisible();
+    await next(page).click();
+    await expect(page.getByText(contentOf.get(order[2])!, { exact: true })).toBeVisible();
+    await next(page).click();
+    await expect(closingMilo(page), "다 읽으면 마무리 인사").toBeVisible();
   });
 
-  test("[TC-182] 마지막 뒤 지도 재조회만 실패하면 완료 상태를 잃지 않고 다시 시도, 성공 뒤 C07", async ({ page }) => {
-    const { token, map } = await ownerWithSealed([{ content: "마지막 QA" }]);
+  test("[TC-182] 다 읽은 뒤 지도를 다시 받지 못해도 오류 문구 없이 마일로의 인사로 마무리된다", async ({ page }) => {
+    const { token, map, a } = await ownerWithSealed([{ content: "마지막 QA" }]);
     await setServerTime(AFTER_OPEN);
     await toC05(page, token);
     let failing = false;
@@ -232,14 +241,14 @@ test.describe("C06 편지 보기", () => {
     await page.getByRole("button", { name: "편지 열기" }).click();
     await expect(page.getByText("마지막 QA")).toBeVisible();
     failing = true;
-    await page.keyboard.press("ArrowRight");
-    await expect(page.getByText("확인하지 못했어요. 다시 눌러 주세요"), "실패 안내").toBeVisible();
-    await expect(page.getByText("마지막 QA"), "완료 상태(마지막 편지)를 잃지 않음").toBeVisible();
-    await expect(page.getByRole("button", { name: "편지 열기" }), "C05 로 튕기지 않음").toHaveCount(0);
+    await page.getByRole("button", { name: "다 읽었어요" }).click();
+    await passClosingMilo(page);
+    await expect(page.getByText(/못했어요|불러오지 못/)).toHaveCount(0);
     failing = false;
-    await page.waitForTimeout(400);
-    await page.keyboard.press("ArrowRight");
-    await expect(allRead(page, 1), "다시 시도 성공 뒤 C07").toBeVisible();
+    expect((await a.getMap(map.milemapId)).body.status).toBe("OPENED");
+    await page.goto("/map"); // 다시 들어와도 읽은 상태
+    await expect(closingMilo(page)).toBeVisible();
+    await expect(page.getByRole("button", { name: "편지 열기" })).toHaveCount(0);
   });
 
   test("[TC-183] 3통 중 1통만 열고 닫으면 READY_TO_OPEN, 새로 접속해 남은 편지까지 열면 OPENED", async ({ page }) => {
@@ -247,7 +256,7 @@ test.describe("C06 편지 보기", () => {
     await setServerTime(AFTER_OPEN);
     await toC05(page, token);
     await page.getByRole("button", { name: "편지 열기" }).click();
-    await expect(progress(page)).toHaveAttribute("aria-valuenow", "1");
+    await expectRead(page, 3, 1);
     await expect(page.getByText(/^(가가|나나|다다)$/).first()).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("button", { name: "편지 열기" })).toBeVisible();
@@ -257,45 +266,58 @@ test.describe("C06 편지 보기", () => {
     await page.goto("/map");
     await expect(page).toHaveURL(/\/map\/open$/);
     await page.getByRole("button", { name: "편지 열기" }).click();
-    await page.keyboard.press("ArrowRight");
-    await expect(progress(page)).toHaveAttribute("aria-valuenow", "2");
+    await next(page).click();
+    await expectRead(page, 3, 2);
     await expect.poll(() => letters.filter((l) => firstOpenedAt(l.letterId) !== "").length).toBe(2);
     expect((await a.getMap(map.milemapId)).body.status).toBe("READY_TO_OPEN");
-    await page.waitForTimeout(300);
-    await page.keyboard.press("ArrowRight");
-    await expect(progress(page)).toHaveAttribute("aria-valuenow", "3");
+    await next(page).click();
+    await expectRead(page, 3, 3);
     await expect.poll(() => letters.filter((l) => firstOpenedAt(l.letterId) !== "").length).toBe(3);
     expect((await a.getMap(map.milemapId)).body.status, "마지막 편지가 열리면").toBe("OPENED");
-    await page.keyboard.press("ArrowRight");
-    await expect(allRead(page, 3)).toBeVisible();
+    await next(page).click();
+    await expect(closingMilo(page)).toBeVisible();
   });
 });
 
 test.describe("C07 다 읽은 뒤", () => {
-  test("[TC-184] C07 → 지도에서 서로 다른 핀을 누르면 그 편지를 다시 읽고, 닫으면 지도로 돌아온다", async ({ page }) => {
-    // 지도는 주인 지역(마포)을 가운데 두고 열려서 화면 안팎의 가까운 두 지역으로(먼 핀은 끌어서 봐요)
-    const { token, a, letters } = await ownerWithSealed([{ content: "마포 다시 읽기", region: REGION.마포구 }, { content: "중구 다시 읽기", region: REGION.서울중구 }]);
+  test("[TC-184] 마일로의 인사 → 섬에서 요정 · 봉투를 눌러 다시 읽고 「‹ ›」로 이어 보고, 닫으면 섬으로 돌아온다", async ({ page }) => {
+    const { token, a, letters } = await ownerWithSealed([{ content: "마포 다시 읽기", region: REGION.마포구 }, { content: "부산 다시 읽기", region: REGION.해운대구 }]);
     await setServerTime(AFTER_OPEN);
     for (const l of letters) expect((await a.open(l.letterId)).status).toBe(200);
-    await toC05(page, token); // OPENED → /map/open 은 C07
-    await expect(allRead(page, 2)).toBeVisible();
-    await page.getByRole("button", { name: "내 마일맵으로" }).click();
+    await toC05(page, token);
+    await passClosingMilo(page);
+    await closingMilo(page).getByRole("button", { name: "내 마일섬으로" }).click();
     await expect(page).toHaveURL(/\/map$/);
-    await expect(page.getByRole("heading", { name: "민지의 마일맵" })).toBeVisible();
-    const popup = page.getByRole("dialog", { name: "받은 편지" });
-    for (const [l, content] of [[letters[0], "마포 다시 읽기"], [letters[1], "중구 다시 읽기"]] as const) {
-      const pin = page.getByRole("button", { name: `${l.nickname} 편지 보기` });
-      await expect(pin, `${l.nickname} 핀`).toBeAttached();
-      await dragMapTo(page, pin);
-      await expect(pin).toBeInViewport();
-      await pin.click();
-      await expect(popup).toBeVisible();
-      await expect(popup.getByText(content), "핀에 해당하는 본문").toBeVisible();
-      await popup.getByRole("button", { name: "닫기" }).click();
+    const popup = letterPopup(page);
+    for (const [l, content] of [[letters[0], "마포 다시 읽기"], [letters[1], "부산 다시 읽기"]] as const) {
+      await rereadLetter(page, l.nickname);
+      await expect(popup.getByText(content), "요정에 해당하는 본문").toBeVisible();
+      const other = content.startsWith("마포") ? "부산 다시 읽기" : "마포 다시 읽기";
+      await page.getByRole("button", { name: "다음 편지" }).click();
+      await expect(popup.getByText(other)).toBeVisible();
+      await page.getByRole("button", { name: "다음 편지" }).click();
+      await expect(popup.getByText(content), "끝에서 처음으로 이어짐").toBeVisible();
+      await page.keyboard.press("Escape");
       await expect(popup).toBeHidden();
-      await expect(page).toHaveURL(/\/map$/);
-      await expect(page.getByRole("heading", { name: "민지의 마일맵" }), "올바른 지도로 복귀").toBeVisible();
+      await page.getByRole("button", { name: "섬 전체 보기" }).click();
+      await expect(page.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
     }
+  });
+
+  test("[TC-269] 마일로의 인사: 글자 나오는 중 누르면 다 보이고, 「내 마일섬으로」 뒤 새로고침해도 다시 안 뜬다", async ({ page }) => {
+    const { token } = await ownerWithSealed([{ content: "인사 QA" }]);
+    await setServerTime(AFTER_OPEN);
+    await toC05(page, token);
+    await page.getByRole("button", { name: "편지 열기" }).click();
+    await next(page).click();
+    await passClosingMilo(page);
+    await closingMilo(page).getByRole("button", { name: "내 마일섬으로" }).click();
+    await expect(page).toHaveURL(/\/map$/);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "민지의 마일섬" })).toBeVisible();
+    await page.waitForTimeout(1_500);
+    await expect(closingMilo(page)).toHaveCount(0);
+    expect(page.url()).toMatch(/\/map$/);
   });
 
   test("[TC-185] C07 에서 관리 링크 다시 저장 → 교체 확인 → 새 링크로 같은 지도 복구, 이전 링크는 무효", async ({ page, context, browser }) => {
@@ -304,27 +326,24 @@ test.describe("C07 다 읽은 뒤", () => {
     await setServerTime(AFTER_OPEN);
     for (const l of letters) await a.open(l.letterId);
     await toC05(page, oldToken);
-    await expect(allRead(page, 1)).toBeVisible();
-    await page.getByRole("button", { name: "관리 링크 새로 받기" }).click();
+    await expect(closingMilo(page)).toBeVisible();
+    await passClosingMilo(page);
+    await closingMilo(page).getByRole("button", { name: "관리 링크 새로 받기" }).click();
     const dlg = page.getByRole("alertdialog");
-    await expect(dlg.getByText("옛 링크는 바로 막혀요")).toBeVisible();
+    await expect(dlg.getByText("예전 링크는 바로 막혀요")).toBeVisible();
     await dlg.getByRole("button", { name: "새로 받기" }).click();
-    const sheet = page.getByRole("dialog", { name: "관리 링크 저장" });
-    await expect(sheet.getByText("새 관리 링크, 꼭 챙겨요"), "C00 에 새 주소").toBeVisible();
-    const shown = ((await sheet.getByText(/\/m\//).first().textContent()) ?? "").trim();
-    const newToken = shown.split("/m/")[1];
+    const sheet = manageCard(page);
+    await expect(sheet.getByText(/새 관리 링크로\s*언제든 열어요/), "C00 에 새 주소").toBeVisible();
+    const newToken = (await saveManageCardUI(page)).split("/m/")[1]; // 12/23부터 링크는 카톡(없으면 복사)으로만
     expect(newToken).toBeTruthy();
     expect(newToken).not.toBe(oldToken);
-    await sheet.getByRole("button", { name: "링크만 복사" }).click();
-    await expect(page.getByText("관리 링크 복사 완료")).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(`/m/${newToken}`);
 
     const { ctx, page: p2 } = await extraPage(browser);
     await p2.goto(`/m/${newToken}`);
     await expect(p2).toHaveURL(/\/map(\/open)?$/);
     const me2 = new Actor(p2.request);
     expect((await me2.me()).body.milemapId, "새 주소로 같은 지도").toBe(map.milemapId);
-    await expect(allRead(p2, 1).or(p2.getByRole("heading", { name: "민지의 마일맵" }))).toBeVisible();
+    await expect(closingMilo(p2).or(p2.getByRole("heading", { name: "민지의 마일섬" }))).toBeVisible();
     const old = await new Actor(p2.request).recover(oldToken);
     expect(old.status, "이전 주소는 무효").toBe(404);
     expect(old.body.code).toBe("INVALID_MANAGE_TOKEN");
@@ -414,9 +433,9 @@ test.describe("열기 API 권한 · 기록", () => {
     await page.getByRole("button", { name: "편지 열기" }).click();
     await expect(page.getByText(contents[0], { exact: true })).toBeVisible();
     await context.clearCookies();
-    await page.waitForTimeout(300);
+    await expect(next(page)).toBeEnabled();
     await page.keyboard.press("ArrowRight");
-    await expect(page.getByRole("heading", { name: /이 기기엔\s*마일맵이 없어요/ }), "401 뒤 C09").toBeVisible();
+    await expect(page.getByRole("heading", { name: /이 기기엔\s*마일섬이 없어요/ }), "401 뒤 C09").toBeVisible();
     expect(opens401()).toBeGreaterThanOrEqual(2);
     // 이 C09 는 같은 /map 화면 안에서 보여요
     await pasteManage(page, map.manageUrl);
@@ -424,6 +443,7 @@ test.describe("열기 API 권한 · 기록", () => {
     expect((await new Actor(page.request).me()).body.milemapId, "같은 지도").toBe(map.milemapId);
     await page.getByRole("button", { name: "편지 열기" }).click();
     await expect(page.getByText(contents[0], { exact: true })).toBeVisible();
+    await expect(next(page)).toBeEnabled();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByText(contents[1], { exact: true }), "복구 뒤 다음 편지").toBeVisible();
   });
@@ -436,7 +456,7 @@ test.describe("열기 API 권한 · 기록", () => {
     expect(m0.body.letterCount).toBe(2);
     expect((m0.body.pins as { letterId: number }[]).map((p) => p.letterId)).not.toContain(letters[2].letterId);
     await toC05(page, token);
-    await expect(page.getByText(/2\s*통의 편지가 도착했어요/)).toBeVisible();
+    await expect(page.getByText(/2명의 요정이 내 섬에\s*찾아왔어요/)).toBeVisible();
     for (const l of letters.slice(0, 2)) expect((await a.open(l.letterId)).status).toBe(200);
     const m = await a.getMap(map.milemapId);
     expect(m.body.status, "숨긴 편지가 완료를 막지 않음").toBe("OPENED");
@@ -444,7 +464,7 @@ test.describe("열기 API 권한 · 기록", () => {
     expect((m.body.pins as { letterId: number }[]).map((p) => p.letterId)).not.toContain(letters[2].letterId);
   });
 
-  test("[TC-192] 오픈 전 주인 지도: 핀은 봉투 오브제, 눌러도 본문 뷰어가 안 열리고 /map/open 직접 진입도 수집 지도", async ({ page }) => {
+  test("[TC-192] 오픈 전 주인 지도: 요정과 봉투를 눌러도 편지가 안 열리고 남은 시간만 보이며 /map/open 직접 진입도 수집 지도", async ({ page }) => {
     const { token } = await ownerWithSealed([{ content: "오픈 전 비밀 QA", region: REGION.마포구 }]);
     await setServerTime("2026-12-24T20:00:00+09:00");
     await useServerDate(page);
@@ -454,12 +474,14 @@ test.describe("열기 API 권한 · 기록", () => {
     await expect(page.getByRole("timer")).toBeVisible();
     const m = await me.getMap((await me.me()).body.milemapId);
     const nick = m.body.pins[0].senderNickname as string;
-    const tag = page.getByText(nick, { exact: true });
-    await expect(tag, "핀 이름표").toBeVisible();
-    const img = page.locator(`[class*="marker"]`).filter({ hasText: nick }).locator("img").first();
-    expect(await img.getAttribute("src"), "핀은 봉투(오브제) 그림").toMatch(/\.(png|webp|svg)|^\/|_next\/image/);
-    await expect(page.getByRole("button", { name: `${nick} 편지 보기` }), "오픈 전 핀은 누르는 버튼이 아님").toHaveCount(0);
-    await tag.click({ force: true });
+    await closeArrival(page);
+    await focusElf(page, nick);
+    await expect(page.getByText(`이 동네에서 편지 1통이 왔어요`)).toBeVisible();
+    const env = page.getByRole("button", { name: `${nick}의 편지`, exact: true });
+    await env.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText(new RegExp(`뒤에 ${nick}의 편지가 열려요`)), "남은 시간만").toBeVisible();
+    await expect(letterPopup(page)).toHaveCount(0);
     await page.goto("/map/open");
     await expect(page).toHaveURL(/\/map$/);
     await expect(page.getByRole("timer"), "수집 상태 지도").toBeVisible();

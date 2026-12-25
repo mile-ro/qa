@@ -152,11 +152,13 @@ test.describe("저장·운영 계약 (API)", () => {
     const saves = await Promise.all(rls.map((r, i) => r.patch(writers[i].letterId, { content: `같은 와이파이 ${i + 1}` })));
     const statuses = saves.map((s) => s.status);
     await attachJson("자동저장 상태(4명, 같은 IP, 한도 3/분)", statuses);
-    const createMore = await rls[0].createLetter({ milemapId: map.milemapId });
-    expect.soft(createMore.status, "생성 등 다른 쓰기 한도는 유지(429)").toBe(429);
+    // 자동 저장은 일반 한도에 세지 않아요(backend#81). 일반 쓰기는 여전히 분당 3번 → 4번째는 429
+    const general = [];
+    for (let i = 0; i < 4; i++) general.push((await rls[0].session()).status);
+    expect.soft(general, "일반 쓰기 한도는 그대로(3번 뒤 429)").toEqual([200, 200, 200, 429]);
     expect(
       statuses,
-      "자동저장(PATCH)도 IP 쓰기 한도에 같이 세어져 같은 IP 4번째 사람의 저장이 429 로 막힘 — WriteRateLimitFilter.java:56 (PATCH 제외 없음, backend#70 미적용)",
+      "자동저장(PATCH)은 따로 분당 300번까지(backend#81). 같은 IP 4명이 저장해도 막히면 안 됨",
     ).toEqual([204, 204, 204, 204]);
   });
 

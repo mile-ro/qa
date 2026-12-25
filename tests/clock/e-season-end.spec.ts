@@ -2,8 +2,8 @@ import type { Page } from "@playwright/test";
 import { Actor, newLetter, newOwner } from "../support/api";
 import { REGION, SEASON_END } from "../support/env";
 import { resetServerTime, setServerTime } from "../support/infra";
-import { expect, test } from "../support/ui";
-import { AFTER_END, AFTER_OPEN, asOwner, COLLECTING, dragMapTo, extraPage, ownerWithSealed, useServerDate } from "../support/e-helpers";
+import { expect, letterCount, letterPopup, rereadLetter, test } from "../support/ui";
+import { AFTER_END, AFTER_OPEN, asOwner, COLLECTING, extraPage, ownerWithSealed, useServerDate } from "../support/e-helpers";
 
 /**
  * e 범위: 시즌 종료 C08 (TC-194~197). 시즌 종료 = 2027-01-01 00:00 KST. clock 프로젝트에서 한 줄로 돌려요.
@@ -13,7 +13,7 @@ test.afterEach(async () => {
 });
 
 const seasonEnd = (page: Page) => page.getByRole("alertdialog").filter({ hasText: /크리스마스 시즌이\s*종료됐어요/ });
-const header = (page: Page) => page.getByRole("heading", { name: "민지의 마일맵" });
+const header = (page: Page) => page.getByRole("heading", { name: "민지의 마일섬" });
 
 test("[TC-194] 12/31 23:59:59 는 개봉 상태대로 OPENED · READY_TO_OPEN, 1/1 00:00 부터 CLOSED 이고 C08", async ({ page }) => {
   const opened = await ownerWithSealed([{ content: "다 읽은 지도" }]);
@@ -50,7 +50,7 @@ test("[TC-195] C08 을 닫고 같은 브라우저로 다시 오면 팝업이 반
   await expect(header(page)).toBeVisible();
   await page.waitForTimeout(1_500);
   await expect(seasonEnd(page), "같은 브라우저 · 지도에서 반복 없음").toHaveCount(0);
-  await expect(page.getByText("편지 1통")).toBeVisible();
+  await expect(letterCount(page, 1)).toBeVisible();
 });
 
 test("[TC-196] CLOSED 지도에서 안 읽은 편지 · 읽은 편지 핀을 각각 눌러 읽고, 개봉 API 는 200", async ({ page }) => {
@@ -63,15 +63,12 @@ test("[TC-196] CLOSED 지도에서 안 읽은 편지 · 읽은 편지 핀을 각
   await asOwner(page, token);
   await page.goto("/map");
   await seasonEnd(page).getByRole("button", { name: "닫기" }).click();
-  const popup = page.getByRole("dialog", { name: "받은 편지" });
   for (const [l, content] of [[letters[0], "종료 뒤 처음 읽기"], [letters[1], "이미 읽은 편지"]] as const) {
-    const pin = page.getByRole("button", { name: `${l.nickname} 편지 보기` });
-    await expect(pin, `${l.nickname} 핀을 누를 수 있음`).toBeAttached();
-    await dragMapTo(page, pin);
-    await pin.click();
-    await expect(popup.getByText(content), "종료 뒤에도 주인이 읽음").toBeVisible();
-    await popup.getByRole("button", { name: "닫기" }).click();
-    await expect(popup).toBeHidden();
+    await rereadLetter(page, l.nickname);
+    await expect(letterPopup(page).getByText(content), "종료 뒤에도 주인이 읽음").toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(letterPopup(page)).toBeHidden();
+    await page.getByRole("button", { name: "섬 전체 보기" }).click();
   }
   for (const l of letters) {
     const r = await a.open(l.letterId);
@@ -94,7 +91,7 @@ test("[TC-197] 시즌 종료 뒤: 주인 /map/open 은 종료 안내 지도로, 
   const fresh = await Actor.fresh();
   await fresh.session();
   const mk = await fresh.createMap("새지도", REGION.마포구);
-  expect(mk.status, "새 마일맵").toBe(403);
+  expect(mk.status, "새 마일섬").toBe(403);
   expect(mk.body.code).toBe("SEASON_CLOSED");
   const lt = await fresh.createLetter({ milemapId: map.milemapId });
   expect(lt.status, "새 편지").toBe(409);
@@ -119,8 +116,8 @@ test("[TC-197] 시즌 종료 뒤: 주인 /map/open 은 종료 안내 지도로, 
   await pn.getByRole("button", { name: "다음" }).click();
   await pn.getByRole("searchbox", { name: "동네, 구 이름" }).fill("마포");
   await pn.getByRole("button", { name: /서울 마포구/ }).first().click();
-  await pn.getByRole("button", { name: /마일맵 만들기/ }).click();
-  await expect(pn.getByText("마일맵은 12월에만 만들 수 있어요"), "새 지도 → 기간 종료 안내").toBeVisible();
+  await pn.getByRole("button", { name: /마일섬 만들기/ }).click();
+  await expect(pn.getByText("올해 마일섬 만들기는 끝났어요"), "새 지도 → 기간 종료 안내(12/24 frontend#207 문구)").toBeVisible();
   await expect(pn).not.toHaveURL(/\/map/);
   await ctx.close();
   await c2.close();

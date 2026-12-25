@@ -2,7 +2,7 @@ import { Actor, newLetter, newOwner, upload } from "../support/api";
 import { REGION } from "../support/env";
 import { resetServerTime, setServerTime, sql } from "../support/infra";
 import { arriveFromElsewhereFast, attachJson, fixtureBytes, gaEvents, kmsFailOneCall, stubGtag } from "../support/d-helpers";
-import { expect, test } from "../support/ui";
+import { closingMilo, expect, expectRead, focusElf, letterPopup, passClosingMilo, readCount, rereadLetter, test } from "../support/ui";
 
 /**
  * d 범위 중 12/25 개봉 뒤 서버 시각이 필요한 케이스. clock 프로젝트에서만(한 줄로) 돌려요.
@@ -34,38 +34,37 @@ async function ownerBrowser(page: import("@playwright/test").Page, token: string
 }
 
 test.describe("개봉 뒤 (서버 시각 이동)", () => {
-  test("[TC-232] 편지 보기(C06)에서 브라우저 뒤로 가기: 뷰어만 닫히고 마일맵 화면에 남는다", async ({ page }) => {
+  test("[TC-232] 편지 보기(C06)에서 브라우저 뒤로 가기: 뷰어만 닫히고 마일섬 화면에 남는다", async ({ page }) => {
     const { token } = await arrived(2, "QA뷰어뒤로");
     await ownerBrowser(page, token);
     await arriveFromElsewhereFast(page, "/map");
     await expect(page).toHaveURL(/\/map\/open/);
     await page.getByRole("button", { name: "편지 열기" }).click();
-    await expect(page.getByRole("progressbar", { name: "읽은 편지" })).toBeVisible();
+    await expect(readCount(page)).toBeVisible();
     await page.goBack({ waitUntil: "commit" }).catch(() => undefined);
     await page.waitForTimeout(1_000);
-    expect(page.url(), "뷰어만 닫히고 /map 에 남아야 함 — LetterViewer 는 OpenPage.tsx 의 reading 상태라 history 항목이 없어 뒤로 가기가 이전 사이트로 나감").toMatch(/localhost:\d+\/map/);
-    await expect(page.getByRole("progressbar", { name: "읽은 편지" })).toBeHidden();
+    expect(page.url(), "읽기만 닫히고 /map/open 에 남아야 함").toMatch(/localhost:\d+\/map/);
+    await expect(readCount(page)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "편지 열기" })).toBeVisible();
   });
 
-  test("[TC-235] (주인 지도) 개봉 뒤 핀 팝업에서 브라우저 뒤로 가기: 팝업만 닫히고 지도에 남는다", async ({ page }) => {
-    // 지도는 주인 지역(마포)을 가운데 두고 열려서 먼 해운대 핀은 화면 밖(DOM 에도 없음)이에요. 주인과 같은 구에서 보낸 편지로
-    const { token, letters } = await arrived(1, "QA팝업뒤로", { region: REGION.마포구 });
+  test("[TC-235] (주인 지도) 개봉 뒤 섬 편지 팝업에서 뒤로 가기: 편지만 닫혀 요정 앞으로, 한 번 더면 섬 전체", async ({ page }) => {
+    const { token, letters } = await arrived(1, "QA팝업뒤로");
     const me = await ownerBrowser(page, token);
-    for (const l of letters) expect((await me.open(l.letterId)).status).toBe(200); // 다 읽어서 OPENED → 지도
-    const pin = page.getByRole("button", { name: `${letters[0].nickname} 편지 보기` });
-    await page.goto("/map"); // 다 읽음(C07) → 「내 마일맵으로」 한 번 보면 다음부터 지도
-    await page.getByRole("button", { name: "내 마일맵으로" }).click();
-    await expect(pin).toBeVisible();
+    for (const l of letters) expect((await me.open(l.letterId)).status).toBe(200); // 다 읽어서 OPENED
+    await page.goto("/map"); // 마일로의 인사 → 「내 마일섬으로」 한 번 보면 다음부터 섬
+    await passClosingMilo(page);
+    await closingMilo(page).getByRole("button", { name: "내 마일섬으로" }).click();
+    await expect(page).toHaveURL(/\/map$/);
     await arriveFromElsewhereFast(page, "/map");
-    await expect(pin).toBeVisible();
-    await pin.click();
-    const popup = page.getByRole("dialog", { name: "받은 편지" });
-    await expect(popup).toBeVisible();
+    await rereadLetter(page, letters[0].nickname);
     await page.goBack({ waitUntil: "commit" }).catch(() => undefined);
-    await page.waitForTimeout(1_000);
-    expect(page.url(), "팝업만 닫히고 /map 에 남아야 함 — LetterPopup 은 MyMapPage.tsx rereadIds 상태라 history 항목이 없음").toMatch(/localhost:\d+\/map/);
-    await expect(popup).toBeHidden();
+    await expect(letterPopup(page)).toBeHidden();
+    await expect(page.getByRole("button", { name: "섬 전체 보기" }), "요정 앞으로").toBeVisible();
+    await page.goBack({ waitUntil: "commit" }).catch(() => undefined);
+    await expect(page.getByRole("button", { name: "섬 전체 보기" })).toHaveCount(0);
+    expect(page.url()).toMatch(/localhost:\d+\/map$/);
+    await focusElf(page, letters[0].nickname); // 섬을 그대로 쓸 수 있음
   });
 
   test("[TC-212] (뷰어) 동작 줄이기에서도 편지 열기와 넘기기를 계속 쓸 수 있다", async ({ browser }) => {
@@ -76,12 +75,12 @@ test.describe("개봉 뒤 (서버 시각 이동)", () => {
     await ownerBrowser(page, token);
     await page.goto("/map/open");
     await page.getByRole("button", { name: "편지 열기" }).click();
-    const progress = page.getByRole("progressbar", { name: "읽은 편지" });
-    await expect(progress).toHaveAttribute("aria-valuenow", "1");
+    await expectRead(page, 2, 1);
+    await expect(page.getByText(/개봉 QA/)).toBeVisible();
     const anim = await page.evaluate(() => [...document.querySelectorAll("*")].map((e) => getComputedStyle(e)).filter((s) => s.animationName !== "none" && parseFloat(s.animationDuration) > 0.01).length);
     expect(anim, "동작 줄이기면 0.01ms 넘는 애니메이션이 없어야 함").toBe(0);
     await page.keyboard.press("ArrowRight");
-    await expect(progress).toHaveAttribute("aria-valuenow", "2");
+    await expectRead(page, 2, 2);
     await ctx.close();
   });
 
@@ -148,13 +147,15 @@ test.describe("개봉 GA 이벤트 (GA 켠 dev 서버 3110)", () => {
     await page.goto("/map/open");
     await expect(page.getByRole("button", { name: "편지 열기" })).toBeVisible();
     await page.getByRole("button", { name: "스토리에 자랑하기" }).click();
-    await page.getByRole("button", { name: "링크 복사" }).click();
-    await expect(page.getByText("링크 복사 완료")).toBeVisible();
+    await page.getByRole("button", { name: "링크만 복사" }).click();
+    await expect(page.getByText("링크를 복사했어요")).toBeVisible();
     await page.getByRole("button", { name: /닫기|뒤로/ }).first().click();
     await page.getByRole("button", { name: "편지 열기" }).click();
-    await page.keyboard.press("ArrowRight");
-    await page.keyboard.press("ArrowRight");
-    await expect(page.getByRole("heading", { name: /2통,\s*다 읽었어요/ })).toBeVisible();
+    for (const [k, next] of [[1, "다음 편지"], [2, "다 읽었어요"]] as const) {
+      await expectRead(page, 2, k);
+      await page.getByRole("button", { name: next }).click(); // 편지가 열려야 눌려요
+    }
+    await expect(closingMilo(page)).toBeVisible();
     const ev = await gaEvents(page);
     await attachJson("GA 이벤트", ev.map((h) => [h.name, h.params]));
     const count = (n: string) => ev.filter((h) => h.name === n).length;

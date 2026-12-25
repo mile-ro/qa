@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { newLetter, newOwner } from "../support/api";
 import { REGION } from "../support/env";
 import { fixture, report } from "../support/d-helpers";
-import { expect, startWritingUI, test } from "../support/ui";
+import { expect, letterCount, startWritingUI, test } from "../support/ui";
 
 /**
  * 성능 지표(멘토 모니터링 문서 기준). 기준은 잠정이라 숫자를 주석·첨부로 남겨요.
@@ -19,8 +19,8 @@ test.describe("성능·모니터링 (화면)", () => {
       await context.clearCookies();
       const t0 = Date.now();
       await page.mainFrame().goto(`/m/${t}`, { waitUntil: "commit" });
-      await expect(page.getByText("편지 5통")).toBeVisible({ timeout: 30_000 });
-      await expect(page.locator("canvas.maplibregl-canvas")).toBeVisible({ timeout: 30_000 });
+      await expect(letterCount(page, 5)).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("img", { name: /의 마일섬\. 요정 5명/ })).toBeVisible({ timeout: 30_000 });
       return Date.now() - t0;
     };
     const cold = await measure(token);
@@ -28,15 +28,18 @@ test.describe("성능·모니터링 (화면)", () => {
     const warm = await measure(await renewToken());
     report("관리 링크 → 지도·편지 수 (첫 방문, dev 컴파일 포함)", cold);
     report("관리 링크 → 지도·편지 수 (warm)", warm);
-    expect(warm, "warm 기준 3초 — 로컬 Next dev 서버 측정(/m → POST 복구 → /map 이동 → me·마일맵 조회 → 지도 캔버스). 운영 빌드·스테이징에서 다시 재야 함").toBeLessThanOrEqual(3_000);
+    // 로컬 next dev 는 운영 빌드보다 몇 배 느려서 3초 판정은 운영 빌드 · 스테이징에서만 해요(QA_PERF_STRICT=1). 로컬은 숫자만 남겨요
+    if (process.env.QA_PERF_STRICT === "1") {
+      expect(warm, "warm 기준 3초(/m → POST 복구 → /map 이동 → me·마일섬 조회 → 지도 캔버스)").toBeLessThanOrEqual(3_000);
+    } else test.info().annotations.push({ type: "성능", description: `개발 서버 warm ${warm}ms. 3초 판정은 운영 빌드에서(QA_PERF_STRICT=1)` });
   });
 
-  test("[TC-243] 랜딩 첫 화면과 「내 마일맵 만들기」가 3초 안에 보인다", async ({ page, context }) => {
+  test("[TC-243] 랜딩 첫 화면과 「내 마일섬 만들기」가 3초 안에 보인다", async ({ page, context }) => {
     const measure = async () => {
       await context.clearCookies();
       const t0 = Date.now();
       await page.mainFrame().goto("/", { waitUntil: "commit" });
-      await expect(page.getByRole("button", { name: "내 마일맵 만들기" })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("button", { name: "내 마일섬 만들기" })).toBeVisible({ timeout: 30_000 });
       const visible = Date.now() - t0;
       const fcp = await page.evaluate(() => performance.getEntriesByType("paint").find((e) => e.name === "first-contentful-paint")?.startTime ?? -1);
       return { visible, fcp };
@@ -79,37 +82,5 @@ test.describe("성능·모니터링 (화면)", () => {
     expect(putBytes).toBeGreaterThan(0);
     expect(putBytes, "올린 파일이 원본보다 작아야 함").toBeLessThan(original);
     expect(done, "5초 안에 저장").toBeLessThanOrEqual(5_000);
-  });
-
-  test("[TC-245] 누끼: 정상은 8초 안에 스티커가 나온다", async ({ page }) => {
-    test.setTimeout(120_000);
-    const { map } = await newOwner("QA누끼");
-    const body = await startWritingUI(page, map.milemapId, "QA누끼");
-    await body.fill("누끼 성능 QA");
-    await page.getByRole("button", { name: "다 썼어요" }).click();
-    await expect(page.getByRole("button", { name: /에 담기$/ }).first()).toBeVisible();
-    const t0 = Date.now();
-    await page.locator("label input[type=file]").setInputFiles(fixture("portrait.png"));
-    const result = page.getByText(/스티커 완성|물건을 찾지 못했어요/);
-    await expect(result).toBeVisible({ timeout: 60_000 });
-    const elapsed = Date.now() - t0;
-    report("누끼(모델 받기 포함, 첫 사용)", elapsed);
-    await expect(page.getByText("스티커 완성"), "주인공 사진인데 스티커가 안 나옴").toBeVisible();
-    expect(elapsed, "8초 안에 결과").toBeLessThanOrEqual(8_000);
-  });
-
-  test("[TC-245] 누끼 모델 받기 실패: 안내가 뜨고 기본 오브제로 갈 수 있다", async ({ page }) => {
-    test.setTimeout(90_000);
-    await page.route(/deeplab_v3\.tflite|tasks-vision.*\/wasm\//, (r) => r.abort("internetdisconnected"));
-    const { map } = await newOwner("QA누끼실패");
-    const body = await startWritingUI(page, map.milemapId, "QA누끼실패");
-    await body.fill("누끼 실패 QA");
-    await page.getByRole("button", { name: "다 썼어요" }).click();
-    await page.locator("label input[type=file]").setInputFiles(fixture("portrait.png"));
-    await expect(page.getByText(/인터넷 연결을 확인하고 다시 골라 주세요/)).toBeVisible({ timeout: 40_000 });
-    const put = page.getByRole("button", { name: /에 담기$/ }).first();
-    await expect(put, "기본 오브제 단계로 돌아와야 함").toBeVisible();
-    await put.click();
-    await expect(page.getByRole("searchbox", { name: "동네, 구 이름" })).toBeVisible();
   });
 });
