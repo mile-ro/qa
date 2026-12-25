@@ -3,7 +3,7 @@ import path from "node:path";
 import { Actor, newLetter, newOwner, upload } from "../support/api";
 import { OPEN, REGION } from "../support/env";
 import { resetServerTime, setServerTime } from "../support/infra";
-import { expect, test } from "../support/ui";
+import { closingMilo, expect, letterCount, test } from "../support/ui";
 import { ownerHeader, ownerInBrowser } from "../support/a-helpers";
 
 /**
@@ -32,7 +32,7 @@ test("[TC-001] 두 사람의 기본 편지 여정: 정각 전 핀 1개 · 카운
   // 정각 전: 봉인 핀 1개 + 카운트다운
   await page.goto("/map");
   await expect(ownerHeader(page, "민지")).toBeVisible();
-  await expect(page.getByText("편지 1통")).toBeVisible();
+  await expect(letterCount(page, 1)).toBeVisible();
   await expect(page.getByRole("timer")).toBeVisible();
   const before = await a.getMap(map.milemapId);
   expect(before.body.pins).toHaveLength(1);
@@ -49,33 +49,29 @@ test("[TC-001] 두 사람의 기본 편지 여정: 정각 전 핀 1개 · 카운
   await page.getByRole("button", { name: "편지 열기" }).click();
   await expect(page.getByText("메리 크리스마스").first()).toBeVisible();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("heading", { name: /1통,\s*다 읽었어요/ })).toBeVisible();
+  await expect(closingMilo(page)).toBeVisible();
 });
 
-test("[TC-002] 사진 · 누끼 · 관리 복구 여정: 같은 지도 · 편지 수, 스티커 핀, 개봉 화면에 사진 배치", async ({ page, browser }) => {
+test("[TC-002] 사진 · 관리 복구 여정: 같은 지도 · 편지 수, 고른 옷, 개봉 화면에 사진 배치", async ({ page, browser }) => {
   await setServerTime(COLLECTING);
   const { a, map, token } = await newOwner("민지", REGION.마포구);
   const { b, letterId } = await newLetter(map.milemapId, { content: "사진 편지 QA", region: REGION.해운대구 });
   const snow = readFileSync(path.join(FIXTURES, "snow.jpg"));
-  const portrait = readFileSync(path.join(FIXTURES, "portrait.png"));
   const photo = await upload(b, letterId, "LETTER_PHOTO", snow, "image/jpeg");
   expect(photo.put).toBe(200);
-  const sticker = await upload(b, letterId, "ENVELOPE_IMAGE", portrait, "image/png");
-  expect(sticker.put).toBe(200);
   const layout = { x: 0.1, y: 0.2, scale: 1.2 };
-  expect((await b.patch(letterId, { photoKey: photo.key, photoLayout: layout, envelopeImageKey: sticker.key, envelopeDesign: "PHOTO" })).status).toBe(204);
+  expect((await b.patch(letterId, { photoKey: photo.key, photoLayout: layout, envelopeDesign: "MILO_SANTA" })).status).toBe(204);
   expect((await b.seal(letterId)).status).toBe(200);
   await a.dispose(); // A 쿠키 초기화
 
   // 별도 기기(쿠키 없는 브라우저)에서 관리 링크로 복구
   await page.goto(`/m/${token}`);
   await expect(ownerHeader(page, "민지")).toBeVisible();
-  await expect(page.getByText("편지 1통")).toBeVisible();
+  await expect(letterCount(page, 1)).toBeVisible();
   const owner = new Actor(page.request);
   const m = await owner.getMap(map.milemapId);
   expect(m.body.letterCount).toBe(1);
-  expect(m.body.pins[0].envelopeDesign).toBe("PHOTO");
-  expect(m.body.pins[0].envelopeImageUrl, "스티커가 지도 핀에").toBeTruthy();
+  expect(m.body.pins[0].envelopeDesign).toBe("MILO_SANTA");
 
   await setServerTime(AFTER_OPEN);
   // 화면으로 먼저 열어요(API 로 먼저 열면 1통뿐이라 OPENED → C07 이 떠서 「편지 열기」가 없어요)
@@ -123,7 +119,7 @@ test("[TC-057] 정각 이후 관리 링크 복구 → C05 까지 복구 안내 �
   page.on("framenavigated", (f) => f === page.mainFrame() && navs.push(f.url()));
   await page.goto(`/m/${token}`);
   await expect(page).toHaveURL(/\/map\/open$/);
-  await expect(page.getByText("내 마일맵을 찾았어요")).toHaveCount(1);
+  await expect(page.getByText("내 마일섬을 찾았어요")).toHaveCount(1);
   expect(navs.some((u) => u.includes("/map/open?recovered=1")), "C05 까지 복구 상태 전달").toBe(true);
   await page.getByRole("button", { name: "편지 열기" }).click();
   await expect(page.getByText("정각 뒤 복구 QA").first()).toBeVisible();

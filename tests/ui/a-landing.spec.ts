@@ -11,7 +11,7 @@ test.describe("랜딩·세션 (화면)", () => {
     await page.goto("/");
     await expect(landingTitle(page)).toBeVisible();
     await expect(page).toHaveURL(/\/$/);
-    await page.getByRole("button", { name: "내 마일맵 만들기" }).click();
+    await page.getByRole("button", { name: "내 마일섬 만들기" }).click();
     await expect(page).toHaveURL(/\/start$/);
     await expect(nameBox(page)).toBeVisible();
     const sessions = api.filter((r) => r.method === "POST" && r.url.endsWith("/api/sessions"));
@@ -28,27 +28,27 @@ test.describe("랜딩·세션 (화면)", () => {
     await expect(landingTitle(page)).toBeVisible();
     await page.waitForTimeout(800); // 랜딩이 다른 곳으로 튀지 않는지
     await expect(page).toHaveURL(/\/$/);
-    await page.getByRole("button", { name: "내 마일맵 만들기" }).click();
+    await page.getByRole("button", { name: "내 마일섬 만들기" }).click();
     await expect(page).toHaveURL(/\/start$/);
     await expect(nameBox(page)).toBeVisible();
     expect(log.filter((r) => r.method === "POST" && r.url.endsWith("/api/sessions") && r.status === 201), "새 사용자 발급(201) 없음").toHaveLength(0);
     expect(userIdOf(await browserSession(page.context()))).toBe(before);
   });
 
-  test("[TC-005] 기존 주인이 / 에 오면 자기 마일맵(C03 · 카운트다운)으로", async ({ page }) => {
+  test("[TC-005] 기존 주인이 / 에 오면 자기 마일섬(C03 · 카운트다운)으로", async ({ page }) => {
     const { map } = await ownerInBrowser(page, "민지");
     await page.goto("/");
     await expect(page).toHaveURL(/\/map$/);
     await expect(ownerHeader(page, map.name)).toBeVisible();
-    await expect(page.getByText("편지 0통")).toBeVisible();
+    await expect(page.getByText("편지 0통", { exact: true })).toBeVisible(); // 장식 창의 「편지 0통 · 누적 …」과 구분
     await expect(page.getByRole("timer")).toBeVisible(); // 수집 중 = 카운트다운
   });
 
   test("[TC-006] 쿠키 없는 주인이 「이미 있어요」 → /map 의 관리 링크 입력(C09)", async ({ page }) => {
     await page.goto("/");
-    await page.getByRole("button", { name: /이미 (마일맵이 )?있어요/ }).click();
+    await page.getByRole("button", { name: /이미 (마일섬이 )?있어요/ }).click();
     await expect(page).toHaveURL(/\/map$/);
-    await expect(page.getByRole("heading", { name: /이 기기엔\s*마일맵이 없어요/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /이 기기엔\s*마일섬이 없어요/ })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "관리 링크" })).toBeVisible();
   });
 
@@ -61,7 +61,7 @@ test.describe("랜딩·세션 (화면)", () => {
     const navs: string[] = [];
     page.on("framenavigated", (f) => f === page.mainFrame() && navs.push(f.url()));
     await page.goto("/");
-    const btn = page.getByRole("button", { name: "내 마일맵 만들기" });
+    const btn = page.getByRole("button", { name: "내 마일섬 만들기" });
     await btn.click();
     await btn.click({ timeout: 2000 }).catch(() => undefined);
     await expect(page).toHaveURL(/\/start$/);
@@ -75,12 +75,12 @@ test.describe("랜딩·세션 (화면)", () => {
 
   test("[TC-008] 랜딩으로 뒤로 간 뒤 만들기 다시 누르면 /start 로 @webkit", async ({ page }) => {
     await arriveFromElsewhere(page, "/");
-    await page.getByRole("button", { name: "내 마일맵 만들기" }).click();
+    await page.getByRole("button", { name: "내 마일섬 만들기" }).click();
     await expect(page).toHaveURL(/\/start$/);
     await page.goBack();
     await expect(page).toHaveURL(/\/$/);
     await expect(landingTitle(page)).toBeVisible();
-    await page.getByRole("button", { name: "내 마일맵 만들기" }).click();
+    await page.getByRole("button", { name: "내 마일섬 만들기" }).click();
     await expect(page, "뒤로 온 랜딩에서 만들기 버튼이 반응해야 함").toHaveURL(/\/start$/, { timeout: 8_000 });
     await expect(nameBox(page)).toBeVisible();
   });
@@ -92,7 +92,7 @@ test.describe("랜딩·세션 (화면)", () => {
       return route.continue();
     });
     await page.goto("/");
-    const btn = page.getByRole("button", { name: "내 마일맵 만들기" });
+    const btn = page.getByRole("button", { name: "내 마일섬 만들기" });
     await btn.click();
     await expect(page.getByText("시작하지 못했어요. 다시 눌러 주세요")).toBeVisible();
     await expect(page).toHaveURL(/\/$/);
@@ -108,7 +108,7 @@ test.describe("랜딩·세션 (화면)", () => {
     expect((await api.me()).status).toBe(401);
     const log = recordApi(page);
     await page.goto("/");
-    await page.getByRole("button", { name: "내 마일맵 만들기" }).click();
+    await page.getByRole("button", { name: "내 마일섬 만들기" }).click();
     await expect(page).toHaveURL(/\/start$/);
     expect(log.find((r) => r.method === "POST" && r.url.endsWith("/api/sessions"))?.status).toBe(201);
     const now = await browserSession(page.context());

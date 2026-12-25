@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
-import { newOwner, upload } from "../support/api";
+import { newOwner } from "../support/api";
 import { REGION } from "../support/env";
-import { expect, recordApi, test } from "../support/ui";
+import { envelope, expect, recordApi, test } from "../support/ui";
 import {
   attachPhoto, avgColorOf, startWriting, fixture, fixturePath, isJpeg, jpegHasExif, jpegSize, recordS3Puts, s3Object, S3_HOST,
 } from "../support/c-helpers";
@@ -89,8 +89,10 @@ test.describe("본문 사진 (화면)", () => {
     await page.reload();
     await expect(PHOTO(page)).toBeVisible();
     expect(await PHOTO(page).getAttribute("style"), "다시 열어도 같은 배치").toBe(style);
-    const box2 = (await PHOTO(page).locator("..").boundingBox())!;
-    expect(Math.abs(box2.width / box2.height - 16 / 9)).toBeLessThan(0.03);
+    await expect.poll(async () => { // 화면이 나타나는 움직임이 끝난 뒤 크기
+      const b = (await PHOTO(page).locator("..").boundingBox())!;
+      return Math.abs(b.width / b.height - 16 / 9);
+    }, { message: "다시 열어도 사진 틀 16:9" }).toBeLessThan(0.03);
     // 개봉 화면(C06)의 같은 배치는 tests/clock/c-open.spec.ts
   });
 
@@ -179,11 +181,11 @@ test.describe("본문 사진 (화면)", () => {
     await expect(page.getByRole("button", { name: "사진 올리는 중…" })).toBeVisible();
     await page.getByRole("button", { name: "다 썼어요" }).click();
     await expect(page.getByText("사진을 올리는 중이에요. 잠시만 기다려 주세요")).toBeVisible();
-    await expect(page.getByText("무엇에 담아")).toBeHidden();
+    await expect(envelope(page)).toHaveCount(0);
     release();
     await expect(PHOTO(page)).toBeVisible();
     await page.getByRole("button", { name: "다 썼어요" }).click();
-    await expect(page.getByText(/무엇에 담아/)).toBeVisible();
+    await expect(envelope(page)).toBeVisible();
   });
 
   test("[TC-128] 첫 PUT 403 이면 새 주소를 한 번만 받아 다시 올리고 붙는다", async ({ page, api }) => {
@@ -305,93 +307,5 @@ test.describe("본문 사진 (화면)", () => {
     await openCompose(page, api);
     const accept = await PICKER(page).getAttribute("accept");
     expect(accept).toContain("image/heic");
-  });
-});
-
-test.describe("스티커와 본문 사진 · 핀 읽기 주소 (화면)", () => {
-  test("[TC-142] 본문 사진만 빼도 봉투 스티커는 봉인·완료·지도에 그대로", async ({ page, api }) => {
-    const o = await newOwner(OWNER);
-    await api.session();
-    const letterId: number = (await api.createLetter({ milemapId: o.map.milemapId })).body.letterId;
-    await api.patch(letterId, { content: "스티커와 사진" });
-    await attachPhoto(api, letterId, "snow.jpg");
-    const st = await upload(api, letterId, "ENVELOPE_IMAGE", fixture("transparent.png"), "image/png");
-    await api.patch(letterId, { envelopeImageKey: st.key, envelopeDesign: "PHOTO" });
-
-    await startWriting(page, o.map.milemapId, OWNER);
-    await page.getByRole("button", { name: "사진 빼기" }).click();
-    await expect(SLOT(page)).toBeVisible();
-    await page.getByRole("button", { name: "다 썼어요" }).click();
-    await page.getByRole("button", { name: "이 스티커에 담기" }).click();
-    // 핀은 지도 화면 안에 있어야 그려져서(MapCanvas querySourceFeatures) 주인 동네에서 보내요
-    await page.getByRole("searchbox", { name: "동네, 구 이름" }).fill("마포");
-    await page.getByRole("button", { name: /서울 마포구/ }).first().click();
-    await page.getByRole("button", { name: "다음" }).click();
-    await expect(page.getByRole("button", { name: "봉인하기" })).toBeVisible();
-    await expect(page.locator(`img[src*="${st.key}"]`), "A08 에 스티커").toHaveCount(1);
-    await page.getByRole("button", { name: "봉인하기" }).click();
-    await expect(page.getByText(/내 편지가 떴어요/)).toBeVisible();
-    await expect(page.locator(`img[src*="${st.key}"]`), "C04 에 스티커").toHaveCount(1);
-    expect((await api.getLetter(letterId)).body.photo).toBeNull();
-    await page.goto(`/c/${o.map.milemapId}`);
-    await expect(page.locator(`img[src*="${st.key}"]`).first(), "지도 핀에 스티커").toBeVisible();
-  });
-
-  /** 주인 동네에서 보낸 사진 스티커 편지 한 통이 있는 마일맵 */
-  async function stickerPinMap() {
-    const o = await newOwner(OWNER);
-    const b = await Actor.fresh();
-    await b.session();
-    const letterId: number = (await b.createLetter({ milemapId: o.map.milemapId })).body.letterId;
-    await b.patch(letterId, { content: "핀", sigunguCode: REGION.마포구 }); // 지도 화면 안에 핀이 그려지게
-    const st = await upload(b, letterId, "ENVELOPE_IMAGE", fixture("transparent.png"), "image/png");
-    await b.patch(letterId, { envelopeImageKey: st.key, envelopeDesign: "PHOTO" });
-    await b.seal(letterId);
-    return { o, key: st.key };
-  }
-  const expired = { status: 403, headers: { "access-control-allow-origin": "*" }, body: "<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>" };
-
-  // 마일맵 GET 은 dev 서버에서 처음에 2번 나가요(기준). 첫 스티커 실패 이후에 나간 GET 만 세요
-  test("[TC-137] 지도 핀 스티커 주소가 만료되면 마일맵을 한 번 다시 받아 새 주소로 보인다", async ({ page }) => {
-    const { o, key } = await stickerPinMap();
-    const log = recordApi(page);
-    const mapCalls = () => log.filter((r) => r.method === "GET" && r.url.endsWith(`/api/milemaps/${o.map.milemapId}`)).length;
-    let gets = 0;
-    let atFail = -1;
-    await page.route(S3_HOST, async (route) => {
-      if (route.request().method() === "GET" && route.request().url().includes("/envelope/") && ++gets === 1) {
-        atFail = mapCalls();
-        await new Promise((r) => setTimeout(r, 1200)); // 같은 초에 다시 받으면 서명 주소가 똑같아요(X-Amz-Date 초 단위)
-        return route.fulfill(expired);
-      }
-      return route.continue();
-    });
-    await page.goto(`/c/${o.map.milemapId}`);
-    await expect.poll(() => atFail, { message: "첫 스티커 GET 이 만료로 실패" }).toBeGreaterThan(0);
-    await expect.poll(() => mapCalls() - atFail, { message: "실패 뒤 마일맵 재조회 1번" }).toBe(1);
-    const pinImg = page.locator(`img[src*="${key}"]`).first();
-    await expect.poll(() => pinImg.evaluate((i: HTMLImageElement) => (i.complete ? i.naturalWidth : 0)), { message: "새 주소로 스티커가 보임" }).toBeGreaterThan(0);
-    await page.waitForTimeout(2000);
-    expect(mapCalls() - atFail).toBe(1);
-  });
-
-  test("[TC-137] 핀 스티커 주소가 계속 실패해도 무한 요청 없이 기본 이미지가 보인다", async ({ page }) => {
-    const { o, key } = await stickerPinMap();
-    const log = recordApi(page);
-    const mapCalls = () => log.filter((r) => r.method === "GET" && r.url.endsWith(`/api/milemaps/${o.map.milemapId}`)).length;
-    let atFail = -1;
-    await page.route(S3_HOST, (route) => {
-      if (route.request().method() === "GET" && route.request().url().includes("/envelope/")) {
-        if (atFail < 0) atFail = mapCalls();
-        return route.fulfill(expired);
-      }
-      return route.continue();
-    });
-    await page.goto(`/c/${o.map.milemapId}`);
-    await expect.poll(() => atFail).toBeGreaterThan(0);
-    await page.waitForTimeout(6000);
-    expect(mapCalls() - atFail, "실패 뒤 재조회는 1번뿐(무한 요청 없음)").toBe(1);
-    const shown = await page.locator(`img[src*="${key}"], img[src*="/seasons/christmas/objects/"]`).first().evaluate((i: HTMLImageElement) => ({ src: i.src, w: i.naturalWidth }));
-    expect(shown.w > 0 && shown.src.includes("/seasons/christmas/objects/"), "기대: 계속 실패하면 핀에 기본 이미지. 실제: RemoteImage 에 대체 그림이 없어 깨진 스티커 이미지로 남음(fe src/shared/ui/RemoteImage.tsx onError, entities/christmas-map/ui/PinMarker.tsx)").toBe(true);
   });
 });

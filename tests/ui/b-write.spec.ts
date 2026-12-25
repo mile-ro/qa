@@ -1,31 +1,25 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Page, Route } from "@playwright/test";
-import { newLetter, newOwner, upload } from "../support/api";
+import { newOwner, upload } from "../support/api";
 import { NICKNAMES, REGION } from "../support/env";
-import { expect, pickRegion, test } from "../support/ui";
+import { bodyBox, envelope, expect, openWriteUI, outfitStep, regionSearch, sendLetterUI, startWritingUI, test, toBodyUI, toNicknameUI } from "../support/ui";
 import { asBrowser, holdPatchResponse, lettersOfMap } from "../support/b-helpers";
 
 const fixture = (name: string) => fs.readFileSync(path.join(__dirname, "../../fixtures", name));
 const OWNER = "민지";
 const saveStatus = (page: Page) => page.locator("p[data-status]");
-const objectStep = (page: Page) => page.getByRole("button", { name: /에 담기$/ });
 
-/** 새 방문자로 작성 화면 열기. 초안 응답(letterId·닉네임·상태)을 같이 돌려줘요 */
+/** 새 방문자로 편지 쓰기 화면까지. 초안 응답(letterId·닉네임·상태)을 같이 돌려줘요 */
 async function openWrite(page: Page, milemapId: string) {
   const draftRes = page.waitForResponse((r) => r.url().endsWith("/api/letters") && r.request().method() === "POST", { timeout: 60_000 });
-  await page.goto(`/c/${milemapId}`);
-  // dev 서버가 느리면 hydration 전에 누른 클릭이 사라져서, 쓰기 화면으로 갈 때까지 다시 눌러요
-  await expect(async () => {
-    if (!/\/write$/.test(page.url())) await page.getByRole("button", { name: "편지 쓰기" }).click({ timeout: 3000 }).catch(() => undefined);
-    await expect(page).toHaveURL(new RegExp(`/c/${milemapId}/write$`), { timeout: 3000 });
-  }).toPass({ timeout: 45_000 });
-  const body = page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` });
-  await expect(body).toBeVisible();
+  await openWriteUI(page, milemapId);
   const r = await draftRes;
   const json = await r.json();
+  const body = await toBodyUI(page, OWNER);
   return { body, letterId: json.letterId as number, nickname: json.senderNickname as string, status: r.status() };
 }
+const back = (page: Page) => page.getByRole("button", { name: "뒤로" }).click();
 
 /** PATCH /api/letters/* 를 앞에서부터 n번 실패시켜요(5xx). 그 뒤는 그대로 */
 async function failPatches(page: Page, n: number) {
@@ -46,7 +40,8 @@ test.describe("편지 시작·랜덤 닉네임 (화면)", () => {
     const sess = page.waitForResponse((r) => r.url().endsWith("/api/sessions") && r.request().method() === "POST");
     const w = await openWrite(page, map.milemapId);
     expect((await sess).status()).toBe(201);
-    expect(w.status).toBe(201);
+    // next dev(StrictMode)는 초안 요청을 두 번 동시에 보내서 화면이 받는 응답은 두 번째(같은 초안 200)일 수 있어요. 초안이 1개인지로 봐요(아래)
+    expect([200, 201]).toContain(w.status);
     expect(NICKNAMES).toContain(w.nickname);
     await expect(page.getByText(`From. ${w.nickname}`)).toBeVisible();
     const drafts = lettersOfMap(map.milemapId);
@@ -59,9 +54,8 @@ test.describe("편지 시작·랜덤 닉네임 (화면)", () => {
     const w = await openWrite(page, map.milemapId);
     await w.body.fill("이어 쓰기 QA");
     await expect(saveStatus(page)).toHaveText("저장됨");
-    await page.getByRole("button", { name: "뒤로" }).click();
-    await expect(page).toHaveURL(new RegExp(`/c/${map.milemapId}$`));
-    await page.getByRole("button", { name: "편지 쓰기" }).click();
+    await openWriteUI(page, map.milemapId);
+    await toBodyUI(page, OWNER);
     await expect(page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` })).toHaveValue("이어 쓰기 QA");
     const again = page.waitForResponse((r) => r.url().endsWith("/api/letters") && r.request().method() === "POST");
     await page.reload();
@@ -78,7 +72,7 @@ test.describe("편지 시작·랜덤 닉네임 (화면)", () => {
     const btn = page.getByRole("button", { name: "편지 쓰기" });
     await btn.dblclick();
     await btn.click({ timeout: 1000 }).catch(() => undefined);
-    await expect(page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` })).toBeVisible();
+    await expect(outfitStep(page)).toBeVisible();
     await page.waitForTimeout(1500);
     expect(lettersOfMap(map.milemapId)).toHaveLength(1);
     // 쓰기 화면이 한 번만 열렸으면 뒤로 한 번에 C01
@@ -96,14 +90,22 @@ test.describe("편지 시작·랜덤 닉네임 (화면)", () => {
     await page.reload();
     await expect(page.getByRole("button", { name: "사진 빼기" })).toBeVisible();
     await expect(page.getByText(`From. ${w.nickname}`)).toBeVisible();
+    await back(page); // 위치
+    await expect(regionSearch(page)).toBeVisible();
+    await back(page); // 닉네임
+    const name = page.getByRole("textbox", { name: "이름", exact: true });
+    await expect(name).toHaveValue(w.nickname);
     const res = page.waitForResponse((r) => r.url().endsWith(`/api/letters/${w.letterId}/nickname`));
-    await page.getByRole("button", { name: "다시 뽑기" }).click();
+    await page.getByRole("button", { name: "랜덤 뽑기" }).click();
     const next = (await (await res).json()).senderNickname as string;
     expect(next).not.toBe(w.nickname);
-    await expect(page.getByText(`From. ${next}`)).toBeVisible();
+    await expect(name).toHaveValue(next);
     await page.reload();
+    await expect(name).toHaveValue(next);
+    await page.getByRole("button", { name: "다음" }).click();
+    await page.getByRole("button", { name: /에서 보내기$/ }).click(); // 고른 지역은 그대로
     await expect(page.getByText(`From. ${next}`)).toBeVisible();
-    await expect(page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` })).toHaveValue("닉네임 QA");
+    await expect(bodyBox(page, OWNER)).toHaveValue("닉네임 QA");
     await expect(page.getByRole("button", { name: "사진 빼기" })).toBeVisible();
   });
 
@@ -113,12 +115,9 @@ test.describe("편지 시작·랜덤 닉네임 (화면)", () => {
     const me = asBrowser(page);
     await w.body.fill("봉인");
     await page.getByRole("button", { name: "다 썼어요" }).click();
-    await page.getByRole("button", { name: "봉투에 담기" }).click();
-    await pickRegion(page, "해운대", /부산 해운대구/);
-    await page.getByRole("button", { name: "다음" }).click();
-    await page.getByRole("button", { name: "봉인하기" }).click();
+    await sendLetterUI(page);
     await expect(page.getByRole("button", { name: "닫기" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "다시 뽑기" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "랜덤 뽑기" })).toHaveCount(0);
     const r = await me.nickname(w.letterId);
     expect(r.status).toBe(409);
     expect(r.body.code).toBe("ALREADY_SEALED");
@@ -133,7 +132,7 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
       await w.body.fill(v);
       await page.getByRole("button", { name: "다 썼어요" }).click({ force: true }); // aria-disabled 라도 눌러서 안내를 봐요
       await expect(page.getByText("편지 내용을 적어 주세요"), JSON.stringify(v)).toBeVisible();
-      await expect(objectStep(page)).toHaveCount(0);
+      await expect(envelope(page)).toHaveCount(0);
       await expect(w.body).toBeVisible();
     }
   });
@@ -211,11 +210,13 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     await w.body.fill("마지막 글자까지 QA!");
     await page.getByRole("button", { name: "다 썼어요" }).click();
     await page.waitForTimeout(1500);
-    await expect(objectStep(page), "저장이 끝나기 전에 오브제 단계로 넘어감").toHaveCount(0);
+    await expect(envelope(page), "저장이 끝나기 전에 전달 화면으로 넘어감").toHaveCount(0);
     release();
-    await expect(objectStep(page).first()).toBeVisible();
+    await expect(envelope(page)).toBeVisible();
     expect((await asBrowser(page).getLetter(w.letterId)).body.content).toBe("마지막 글자까지 QA!");
-    await page.reload();
+    await page.reload(); // 전달 화면이 그대로 열려요
+    await expect(envelope(page)).toBeVisible();
+    await back(page);
     await expect(page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` })).toHaveValue("마지막 글자까지 QA!");
   });
 
@@ -226,10 +227,10 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     await w.body.fill("실패 후 다시 저장");
     await page.getByRole("button", { name: "다 썼어요" }).click();
     await expect(page.getByText("저장하지 못했어요. 다시 눌러 주세요")).toBeVisible();
-    await expect(objectStep(page)).toHaveCount(0);
+    await expect(envelope(page)).toHaveCount(0);
     await expect(w.body).toHaveValue("실패 후 다시 저장");
     await page.getByRole("button", { name: "다 썼어요" }).click();
-    await expect(objectStep(page).first()).toBeVisible();
+    await expect(envelope(page)).toBeVisible();
     expect((await asBrowser(page).getLetter(w.letterId)).body.content).toBe("실패 후 다시 저장");
   });
 
@@ -252,7 +253,7 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     await hold.reached; // A 는 서버에 반영됐고 응답만 붙잡힘
     await w.body.fill("최신 B");
     await page.getByRole("button", { name: "다 썼어요" }).click();
-    await expect(objectStep(page).first()).toBeVisible();
+    await expect(envelope(page)).toBeVisible();
     hold.release(); // B 응답 뒤에 A 응답
     await page.waitForTimeout(2500);
     const server1 = (await asBrowser(page).getLetter(w.letterId)).body.content;
@@ -264,10 +265,8 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     const body = page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` });
     await expect(body, "다시 불러온 초안 본문").toHaveValue("최신 B");
     await page.getByRole("button", { name: "다 썼어요" }).click();
-    await objectStep(page).first().click();
-    await pickRegion(page, "해운대", /부산 해운대구/);
-    await page.getByRole("button", { name: "다음" }).click();
-    await page.getByRole("button", { name: "봉인하기" }).click();
+    await expect(envelope(page)).toBeVisible();
+    await sendLetterUI(page);
     await expect(page.getByRole("button", { name: "닫기" })).toBeVisible();
     const sealed = (await asBrowser(page).getLetter(w.letterId)).body;
     expect(sealed.status).toBe("SEALED");
@@ -293,7 +292,7 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     expect(cur.body.letterId).not.toBe(w.letterId);
     expect((await me.getLetter(cur.body.letterId)).body.content).toBe("복구 최신");
     await page.getByRole("button", { name: "다 썼어요" }).click();
-    await expect(objectStep(page).first()).toBeVisible();
+    await expect(envelope(page)).toBeVisible();
     expect((await me.getLetter(cur.body.letterId)).body.content).toBe("복구 최신");
   });
 
@@ -313,30 +312,29 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     expect(g.envelopeDesign).toBe("ENVELOPE");
     await page.getByRole("button", { name: "다 썼어요" }).click({ force: true });
     await expect(page.getByText("편지 내용을 적어 주세요")).toBeVisible();
-    await expect(objectStep(page)).toHaveCount(0);
+    await expect(envelope(page)).toHaveCount(0);
     expect((await me.seal(w.letterId)).body.code).toBe("MISSING_FIELDS");
   });
 
-  test("[TC-112] 위치 단계에서 쿠키를 잃으면 새 세션·새 초안으로 본문·오브제·지역 보존, 새 닉네임 안내", async ({ page }) => {
+  test("[TC-112] 쿠키를 잃으면 새 세션·새 초안으로 본문·오브제·지역·닉네임 보존", async ({ page }) => {
     const { map } = await newOwner(OWNER);
-    const w = await openWrite(page, map.milemapId);
-    await w.body.fill("세션 복구 QA");
-    await page.getByRole("button", { name: "다 썼어요" }).click();
-    await page.getByRole("button", { name: "봉투에 담기" }).click();
-    await pickRegion(page, "해운대", /부산 해운대구/);
+    await openWriteUI(page, map.milemapId);
+    const body = await toBodyUI(page, OWNER, { outfit: "산타", nickname: "복구산타" });
+    await body.fill("세션 복구 QA");
+    await expect(saveStatus(page)).toHaveText("저장됨");
+    const old = lettersOfMap(map.milemapId)[0].id;
     await page.context().clearCookies();
-    await page.getByRole("button", { name: "다음" }).click();
-    const toast = page.getByText(/이어 쓸 수 있게 다시 연결했어요\. 이름이 .+\(으\)로 바뀌었어요/);
-    await expect(toast).toBeVisible();
-    const newName = (await toast.innerText()).match(/이름이 (.+?)\(으\)로/)![1];
-    await expect(page.getByRole("button", { name: "봉인하기" })).toBeVisible();
+    await page.getByRole("button", { name: "다 썼어요" }).click(); // 저장할 게 없으면 그대로 넘어가요
+    await back(page);
+    await body.fill("세션 복구 QA!");
+    await expect(page.getByText(/이어 쓸 수 있게 다시 연결했어요/)).toBeVisible();
+    await expect(page.getByText(/이름이 .+\(으\)로 바뀌었어요/), "닉네임을 옮겼으면 바뀌었다는 안내가 없음").toBeHidden();
+    await expect(page.getByText("From. 복구산타")).toBeVisible();
     const me = asBrowser(page);
     const cur = await me.createLetter({ milemapId: map.milemapId });
     expect(cur.status).toBe(200);
-    expect(cur.body.letterId).not.toBe(w.letterId);
-    expect(cur.body.senderNickname).toBe(newName);
-    const g = (await me.getLetter(cur.body.letterId)).body;
-    expect(g).toMatchObject({ content: "세션 복구 QA", envelopeDesign: "ENVELOPE", departureSigunguCode: REGION.해운대구 });
+    expect(cur.body.letterId).not.toBe(old);
+    await expect.poll(async () => (await me.getLetter(cur.body.letterId)).body).toMatchObject({ content: "세션 복구 QA!", envelopeDesign: "MILO_SANTA", departureSigunguCode: REGION.해운대구, senderNickname: "복구산타" });
   });
 
   test("[TC-113] 사진·사진 스티커가 있던 초안의 쿠키 복구 → 다시 붙이라는 안내, 본문·지역 보존, 다시 붙일 수 있음", async ({ page }) => {
@@ -351,7 +349,7 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     await page.context().clearCookies();
     const body = page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` });
     await body.fill("사진 복구 QA!");
-    await expect(page.getByText(/다시 연결했어요.*사진과 사진 스티커는 다시 붙여 주세요/)).toBeVisible();
+    await expect(page.getByText(/다시 연결했어요.*사진.*다시 붙여 주세요/)).toBeVisible();
     await expect(body).toHaveValue("사진 복구 QA!");
     const cur = await me.createLetter({ milemapId: map.milemapId });
     expect(cur.body.letterId).not.toBe(w.letterId);
@@ -387,24 +385,26 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     expect(lettersOfMap(map.milemapId).length).toBe(3);
   });
 
-  test("[TC-115] C02→A03→A07 에서 뒤로·앞으로: 같은 초안과 입력 유지, 위치에서 뒤로 한 번 = 오브제 @webkit", async ({ page }) => {
+  test("[TC-115] 편지 쓰기에서 첫 단계까지 뒤로·앞으로: 같은 초안과 입력 유지, 뒤로 한 번 = 위치 @webkit", async ({ page }) => {
     const { map } = await newOwner(OWNER);
     const w = await openWrite(page, map.milemapId);
     await w.body.fill("단계 이동 QA");
+    await expect(saveStatus(page)).toHaveText("저장됨");
+    const name = page.getByRole("textbox", { name: "이름", exact: true });
+    await page.goBack();
+    await expect(regionSearch(page), "편지 쓰기에서 뒤로 한 번 = 위치").toBeVisible();
+    await page.goBack();
+    await expect(name).toHaveValue(w.nickname);
+    await page.goBack();
+    await expect(outfitStep(page)).toBeVisible();
+    await page.goForward();
+    await expect(name).toHaveValue(w.nickname);
+    await page.goForward();
+    await expect(regionSearch(page)).toBeVisible();
+    await page.goForward();
+    await expect(w.body).toHaveValue("단계 이동 QA");
     await page.getByRole("button", { name: "다 썼어요" }).click();
-    await page.getByRole("button", { name: "봉투에 담기" }).click();
-    await expect(page.getByRole("searchbox", { name: "동네, 구 이름" })).toBeVisible();
-    await pickRegion(page, "해운대", /부산 해운대구/);
-    await page.goBack();
-    await expect(page.getByRole("button", { name: "봉투에 담기" }), "위치에서 뒤로 한 번 = 오브제").toBeVisible();
-    await page.goBack();
-    await expect(page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` })).toHaveValue("단계 이동 QA");
-    await page.goForward();
-    await expect(page.getByRole("button", { name: "봉투에 담기" })).toBeVisible();
-    await page.goForward();
-    await expect(page.getByRole("searchbox", { name: "동네, 구 이름" })).toBeVisible();
-    await page.getByRole("button", { name: "다음" }).click();
-    await expect(page.getByRole("button", { name: "봉인하기" })).toBeVisible();
+    await expect(envelope(page)).toBeVisible();
     const ls = lettersOfMap(map.milemapId);
     expect(ls).toHaveLength(1);
     expect(ls[0].id).toBe(w.letterId);
@@ -412,55 +412,66 @@ test.describe("본문·자동저장·쿠키 복구 (화면)", () => {
     expect(g).toMatchObject({ content: "단계 이동 QA", departureSigunguCode: REGION.해운대구 });
   });
 
-  test("[TC-116] 저장 실패 뒤 뒤로 → 이탈 확인에서 「계속 쓸게요」 → 입력 유지", async ({ page }) => {
-    const { map } = await newOwner(OWNER);
-    const w = await openWrite(page, map.milemapId);
-    await failPatches(page, 100);
-    await w.body.fill("미저장 값");
-    await expect(saveStatus(page)).toContainText("저장하지 못했어요");
-    await page.getByRole("button", { name: "뒤로" }).click();
-    const dialog = page.getByRole("alertdialog", { name: "작성 중인 글이 저장되지 않았어요" }).or(page.getByRole("dialog", { name: "작성 중인 글이 저장되지 않았어요" }));
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "나갈게요" })).toBeVisible();
-    await dialog.getByRole("button", { name: "계속 쓸게요" }).click();
-    await expect(dialog).toBeHidden();
-    await expect(w.body).toHaveValue("미저장 값");
-    await expect(page).toHaveURL(new RegExp(`/c/${map.milemapId}/write$`));
-  });
+  for (const [how, tag] of [["화면의 「뒤로」", ""], ["브라우저 뒤로 가기", " @webkit"]] as const) {
+    test(`[TC-116] 저장 실패 뒤 첫 단계에서 ${how} → 이탈 확인에서 「계속 쓸게요」 → 입력 유지${tag}`, async ({ page }) => {
+      const { map } = await newOwner(OWNER);
+      const w = await openWrite(page, map.milemapId);
+      await failPatches(page, 100);
+      await w.body.fill("미저장 값");
+      await expect(saveStatus(page)).toContainText("저장하지 못했어요");
+      await back(page);
+      await expect(regionSearch(page)).toBeVisible();
+      await back(page);
+      await expect(page.getByRole("textbox", { name: "이름", exact: true })).toBeVisible();
+      await back(page);
+      await expect(outfitStep(page)).toBeVisible();
+      if (tag) await page.goBack();
+      else await back(page);
+      const dialog = page.getByRole("alertdialog", { name: "작성 중인 글이 저장되지 않았어요" }).or(page.getByRole("dialog", { name: "작성 중인 글이 저장되지 않았어요" }));
+      await expect(dialog, "나가기 전에 확인 창이 떠야 함").toBeVisible();
+      await expect(dialog.getByRole("button", { name: "나갈게요" })).toBeVisible();
+      await dialog.getByRole("button", { name: "계속 쓸게요" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page).toHaveURL(new RegExp(`/c/${map.milemapId}/write$`));
+      await page.unrouteAll({ behavior: "ignoreErrors" }); // 서버가 돌아온 뒤 다시 편지 쓰기까지
+      await page.getByRole("button", { name: "마일로 요정에게 보내기" }).click();
+      await page.getByRole("button", { name: "다음" }).click();
+      await page.getByRole("button", { name: /에서 보내기$/ }).click();
+      await expect(w.body).toHaveValue("미저장 값");
+    });
+  }
 
-  test("[TC-116] 저장 실패 뒤 브라우저(안드로이드) 뒤로 가기에도 이탈 확인 @webkit", async ({ page }) => {
-    const { map } = await newOwner(OWNER);
-    const w = await openWrite(page, map.milemapId);
-    await failPatches(page, 100);
-    await w.body.fill("미저장 값");
-    await expect(saveStatus(page)).toContainText("저장하지 못했어요");
-    await page.goBack();
-    await page.waitForTimeout(1000);
-    const dialog = page.getByRole("alertdialog", { name: "작성 중인 글이 저장되지 않았어요" }).or(page.getByRole("dialog", { name: "작성 중인 글이 저장되지 않았어요" }));
-    const stayed = /\/write$/.test(page.url());
-    expect(stayed && (await dialog.isVisible()),
-      "브라우저 뒤로 가기는 이탈 확인 없이 C01 로 나감(fe src/app/c/[mapId]/write/WriteFlow.tsx:462-466 의 확인 Dialog 는 화면의 「뒤로」 버튼에만 연결, popstate 는 경로가 바뀌면 그냥 넘김 :228)").toBe(true);
-  });
-
-  test("[TC-117] A07에서 새로고침 → C02에 저장 본문, 뒤로 가기가 중간 단계로 돌려보내지 않음", async ({ page }) => {
+  test("[TC-117] 편지 쓰기에서 새로고침 → 같은 단계가 저장된 본문으로 다시 열리고, 뒤로 가면 위치 화면", async ({ page }) => {
     const { map } = await newOwner(OWNER);
     const w = await openWrite(page, map.milemapId);
     await w.body.fill("새로고침 QA");
-    await page.getByRole("button", { name: "다 썼어요" }).click();
-    await page.getByRole("button", { name: "봉투에 담기" }).click();
-    await pickRegion(page, "해운대", /부산 해운대구/);
-    await page.getByRole("button", { name: "다음" }).click();
-    await expect(page.getByRole("button", { name: "봉인하기" })).toBeVisible();
-    await page.getByRole("button", { name: "다시 볼게요" }).dispatchEvent("click"); // dev 오버레이가 덮을 때가 있어요
-    await expect(page.getByRole("searchbox", { name: "동네, 구 이름" })).toBeVisible(); // A07
+    await expect(saveStatus(page)).toHaveText("저장됨");
     await page.reload();
-    const body = page.getByRole("textbox", { name: `${OWNER}에게 쓸 편지` });
-    await expect(body).toHaveValue("새로고침 QA");
+    await expect(bodyBox(page, OWNER)).toHaveValue("새로고침 QA");
     await page.goBack();
-    await page.waitForTimeout(1000);
-    const atObject = await page.getByRole("button", { name: "봉투에 담기" }).isVisible();
-    const atLocation = await page.getByRole("searchbox", { name: "동네, 구 이름" }).isVisible();
-    test.info().annotations.push({ type: "새로고침 뒤 뒤로", description: `url=${page.url()} 오브제=${atObject} 위치=${atLocation}` });
-    expect(atObject || atLocation, "새로고침 뒤 뒤로 가기가 이전 중간 단계(오브제/위치)로 돌려보냄 (fe src/app/c/[mapId]/write/WriteFlow.tsx:226 은 새로고침한 현재 칸만 compose 로 바꾸고 앞 칸들의 writeStep 은 남겨 둬서 popstate(:227-237)가 오브제 단계로 보냄)").toBe(false);
+    await expect(regionSearch(page)).toBeVisible();
+  });
+
+  test("[TC-247] 닉네임: 빈 이름이면 안내하고 안 넘어감, 10자까지만 입력됨", async ({ page }) => {
+    const { map } = await newOwner(OWNER);
+    await openWriteUI(page, map.milemapId);
+    const name = await toNicknameUI(page);
+    await name.fill("");
+    await page.getByRole("button", { name: "다음" }).click({ force: true });
+    await expect(page.getByText("닉네임을 적어 주세요")).toBeVisible();
+    await expect(regionSearch(page)).toHaveCount(0);
+    await name.click();
+    await page.keyboard.type("가나다라마바사아자차카");
+    expect((await name.inputValue()).length).toBe(10);
+  });
+
+  test("[TC-248] 같은 닉네임을 두 명이 써도 둘 다 저장되고 서로 안 바뀐다", async ({ page, browser }) => {
+    const { map } = await newOwner(OWNER);
+    const write = async (p: Page) => { const body = await startWritingUI(p, map.milemapId, OWNER, { nickname: "산타" }); await body.fill("같은 이름"); };
+    await write(page);
+    const ctx = await browser.newContext({ baseURL: "http://localhost:3100", viewport: { width: 390, height: 844 } });
+    await write(await ctx.newPage());
+    await expect.poll(() => lettersOfMap(map.milemapId).map((l) => l.nickname)).toEqual(["산타", "산타"]);
+    await ctx.close();
   });
 });

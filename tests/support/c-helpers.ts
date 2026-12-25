@@ -147,20 +147,5 @@ export async function avgColorOf(page: import("@playwright/test").Page, url: str
   }, url);
 }
 
-/**
- * ui.ts startWritingUI 와 같지만, 부하가 클 때 hydration 직후 「편지 쓰기」 클릭이 사라지는 일이 있어서
- * 이동하지 않으면 한 번 더 눌러요(공유 도우미의 waitHydrated 가 시트 안 버튼까지는 못 기다리는 듯)
- */
-export async function startWriting(page: import("@playwright/test").Page, milemapId: string, ownerName: string) {
-  const { expect } = await import("@playwright/test");
-  await page.goto(`/c/${milemapId}`);
-  const write = new RegExp(`/c/${milemapId}/write$`);
-  const btn = page.getByRole("button", { name: "편지 쓰기" });
-  await expect(async () => {
-    if (!write.test(page.url())) await btn.click({ timeout: 5_000 });
-    await expect(page).toHaveURL(write, { timeout: 4_000 });
-  }).toPass({ timeout: 30_000 });
-  const body = page.getByRole("textbox", { name: `${ownerName}에게 쓸 편지` });
-  await expect(body).toBeVisible();
-  return body;
-}
+/** 친구 지도에서 편지 쓰기 화면까지. 본문 칸을 돌려줘요 */
+export { startWritingUI as startWriting } from "./ui";

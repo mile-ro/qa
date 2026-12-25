@@ -27,7 +27,7 @@ export async function kmsFail(op: "GenerateDataKey" | "Decrypt", count = 1) {
 export const sha256hex = (raw: string) => createHash("sha256").update(raw).digest("hex");
 
 export function expireSessionByToken(rawToken: string) {
-  return sql(`update sessions set expires_at = now() - interval '1 minute' where token_hash = '${sha256hex(rawToken)}' returning session_id`);
+  return sql(`update sessions set expires_at = timestamptz '2000-01-01T00:00:00Z' /* QA 시계를 옮겨도 늘 과거 */ where token_hash = '${sha256hex(rawToken)}' returning session_id`);
 }
 
 /** 세션 토큰 → 사용자 id (같은 사용자인지 비교용) */

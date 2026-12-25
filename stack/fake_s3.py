@@ -141,10 +141,39 @@ class H(BaseHTTPRequestHandler):
         self.send_header("ETag", '"' + hashlib.md5(obj[1]).hexdigest() + '"')
         self.end_headers()
 
+    def _read_http_chunked(self):
+        out = b""
+        while True:
+            size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+            if size == 0:
+                while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                    pass
+                return out
+            out += self.rfile.read(size)
+            self.rfile.readline()
+
+    @staticmethod
+    def _decode_aws_chunked(raw):
+        # 서버(백엔드 SDK)가 직접 올릴 때의 aws-chunked 본문: "<16진 크기>[;chunk-signature=..]\r\n<데이터>\r\n" … 0 크기 뒤 트레일러
+        out, i = b"", 0
+        while i < len(raw):
+            j = raw.index(b"\r\n", i)
+            size = int(raw[i:j].split(b";")[0], 16)
+            if size == 0:
+                break
+            out += raw[j + 2:j + 2 + size]
+            i = j + 2 + size + 2
+        return out
+
     def do_PUT(self):
         u, bucket, key = self._target()
-        n = int(self.headers.get("Content-Length") or 0)
-        data = self.rfile.read(n) if n else b""
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            data = self._read_http_chunked()
+        else:
+            n = int(self.headers.get("Content-Length") or 0)
+            data = self.rfile.read(n) if n else b""
+        if self.headers.get("x-amz-decoded-content-length") is not None or "aws-chunked" in (self.headers.get("Content-Encoding") or ""):
+            data = self._decode_aws_chunked(data)
         st = self._injected("PUT")
         if st:
             return self._err(st, "Injected", "QA 주입 실패")

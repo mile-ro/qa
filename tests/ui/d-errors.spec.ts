@@ -3,7 +3,7 @@ import { newOwner } from "../support/api";
 import { collectPageErrors, fixture, report } from "../support/d-helpers";
 import { expect, startWritingUI, test } from "../support/ui";
 
-/** 주인 쿠키를 이 브라우저에 심고 마일맵을 만들어요 */
+/** 주인 쿠키를 이 브라우저에 심고 마일섬을 만들어요 */
 async function ownerInBrowser(api: import("../support/api").Actor, name = "QA주인") {
   await api.session();
   const r = await api.createMap(name);
@@ -55,14 +55,14 @@ test.describe("오류 화면·네트워크 복구", () => {
     await expect(retry).toBeVisible({ timeout: 45_000 });
     const elapsed = Date.now() - t0;
     report("지도 조회 멈춤 → 오류 화면", elapsed);
-    await expect(page.getByText(/마일맵을\s*불러오지 못했어요/)).toBeVisible();
+    await expect(page.getByText(/마일섬을\s*불러오지 못했어요/)).toBeVisible();
     expect(elapsed, "15초 제한 + 재시도 1번 안에 오류가 떠야 함").toBeLessThan(40_000);
 
     await page.unroute(re);
     await hold.release();
     await retry.click();
     await expect(page.getByRole("button", { name: "편지 쓰기" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "QA타임아웃의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "QA타임아웃의 마일섬" })).toBeVisible();
   });
 
   test("[TC-199] 사진 업로드(PUT)가 120초 넘게 멈추면 업로드 중 상태가 풀리고 다시 첨부할 수 있다", async ({ page }) => {
@@ -97,9 +97,9 @@ test.describe("오류 화면·네트워크 복구", () => {
     await expect(reload, "무한 로딩 대신 오류와 다시 불러오기").toBeVisible({ timeout: 40_000 });
     await page.unroute("**/api/**");
     await reload.click();
-    await expect(page.getByRole("heading", { name: "QA오프라인의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "QA오프라인의 마일섬" })).toBeVisible();
 
-    // ② 편지 저장: 다른 사람(친구) 마일맵에 쓰는 중 오프라인
+    // ② 편지 저장: 다른 사람(친구) 마일섬에 쓰는 중 오프라인
     const { map } = await newOwner("QA친구");
     expect(mine.milemapId).not.toBe(map.milemapId);
     await context.clearCookies();
@@ -125,13 +125,13 @@ test.describe("오류 화면·네트워크 복구", () => {
     // 지도: 500 + JSON null
     await page.route(re, (r) => r.fulfill({ status: 500, contentType: "application/json", body: "null" }));
     await page.goto(`/c/${map.milemapId}`);
-    await expect(page.getByText(/마일맵을\s*불러오지 못했어요/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/마일섬을\s*불러오지 못했어요/)).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole("button", { name: "다시 불러오기" })).toBeVisible();
     // 지도: 503 + 일반 텍스트
     await page.unroute(re);
     await page.route(re, (r) => r.fulfill({ status: 503, contentType: "text/plain", body: "upstream down" }));
     await page.getByRole("button", { name: "다시 불러오기" }).click();
-    await expect(page.getByText(/마일맵을\s*불러오지 못했어요/)).toBeVisible();
+    await expect(page.getByText(/마일섬을\s*불러오지 못했어요/)).toBeVisible();
     await page.unroute(re);
     await page.getByRole("button", { name: "다시 불러오기" }).click();
     await expect(page.getByRole("button", { name: "편지 쓰기" })).toBeVisible();
@@ -152,15 +152,17 @@ test.describe("오류 화면·네트워크 복구", () => {
     await installRenderFault(page);
     await ownerInBrowser(api, "QA렌더");
     await page.goto("/map");
-    await expect(page.getByRole("heading", { name: "QA렌더의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "QA렌더의 마일섬" })).toBeVisible();
     await page.evaluate(() => { (window as unknown as { __qaFault: string }).__qaFault = "render"; });
-    await page.getByRole("button", { name: "내 마일맵 메뉴" }).click(); // 다시 그리기 → 렌더 중 throw
+    // 다시 그리기 → 렌더 중 throw. 카운트다운이 1초마다 다시 그려서 누르기 전에 이미 오류 화면일 수 있어요
+    const menu = page.getByRole("button", { name: "내 마일섬 메뉴" });
+    if (await menu.isVisible()) await menu.click({ timeout: 2_000 }).catch(() => {});
     await expect(page.getByText("문제가 생겼어요")).toBeVisible();
     const retry = page.getByRole("button", { name: "다시 시도" });
     await expect(retry).toBeVisible();
     await page.evaluate(() => { (window as unknown as { __qaFault: string | null }).__qaFault = null; }); // 1회만 실패
     await retry.click();
-    await expect(page.getByRole("heading", { name: "QA렌더의 마일맵" }), "다시 시도 뒤 정상 화면").toBeVisible();
+    await expect(page.getByRole("heading", { name: "QA렌더의 마일섬" }), "다시 시도 뒤 정상 화면").toBeVisible();
     await expect(page.getByText("문제가 생겼어요")).toBeHidden();
   });
 
@@ -169,7 +171,7 @@ test.describe("오류 화면·네트워크 복구", () => {
     await installRenderFault(page);
     await ownerInBrowser(api, "QA청크");
     await page.goto("/map");
-    await expect(page.getByRole("heading", { name: "QA청크의 마일맵" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "QA청크의 마일섬" })).toBeVisible();
     let loads = 0;
     page.on("load", () => loads++);
     // 새로 불러온 뒤에도 계속 실패하게(배포 전환 중 옛 청크가 계속 없는 상황) sessionStorage 로 유지

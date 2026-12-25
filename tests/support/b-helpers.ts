@@ -2,7 +2,7 @@ import type { Page, Route } from "@playwright/test";
 import { Actor } from "./api";
 import { sql } from "./infra";
 
-/** 마일맵의 편지들(DB) */
+/** 마일섬의 편지들(DB) */
 export function lettersOfMap(milemapId: string): { id: number; status: string; senderId: string; nickname: string; hidden: boolean }[] {
   return sql(
     `select l.letter_id, l.status, l.sender_id, l.sender_nickname, (l.hidden_at is not null) from letters l join maps m on m.map_id = l.map_id where m.public_id = '${milemapId}' order by l.letter_id`,

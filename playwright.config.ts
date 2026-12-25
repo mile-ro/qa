@@ -10,6 +10,9 @@ export const WEB = "http://localhost:3100";
 
 const mobile = { ...devices["Pixel 7"], viewport: { width: 390, height: 844 }, locale: "ko-KR", timezoneId: "Asia/Seoul" };
 
+// 3D 섬을 CPU 로 그리면 컴퓨터가 버벅여 시간 초과가 나요. 그래픽 카드로 그리게 해요(윈도우)
+const gpu = { launchOptions: { args: ["--use-angle=d3d11", "--ignore-gpu-blocklist", "--enable-gpu"] } };
+
 export default defineConfig({
   outputDir: "results/artifacts",
   fullyParallel: true,
@@ -34,10 +37,10 @@ export default defineConfig({
     // 서버 계약(API) 테스트. 브라우저 없이 요청만 보내요
     { name: "api", testDir: "tests/api" },
     // 화면 테스트(안드로이드 크롬 크기)
-    { name: "ui", testDir: "tests/ui" },
+    { name: "ui", testDir: "tests/ui", use: gpu },
     // 아이폰 사파리 엔진. @webkit 태그만
     { name: "ui-webkit", testDir: "tests/ui", grep: /@webkit/, use: { ...devices["iPhone 14"], locale: "ko-KR", timezoneId: "Asia/Seoul" } },
     // 서버 시각을 옮기는 테스트. 서버 시계가 하나라 run.sh 에서 따로 --workers=1 로 돌려요
-    { name: "clock", testDir: "tests/clock" },
+    { name: "clock", testDir: "tests/clock", use: gpu },
   ],
 });
