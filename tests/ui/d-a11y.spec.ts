@@ -52,7 +52,8 @@ test.describe("모바일 작은 화면 (320×568)", () => {
   });
 });
 
-test.describe("가로 화면", () => {
+// TC-208 은 제외: 가로 화면 · 데스크톱 200% 확대는 대응하지 않기로 함(12/19). 다시 대응하면 skip 을 지워요
+test.describe.skip("가로 화면", () => {
   test.use({ viewport: { width: 844, height: 390 } });
 
   test("[TC-208] 가로 화면에서 긴 본문·다음 단계·메뉴 시트를 조작할 수 있다", async ({ page, api, context }) => {
@@ -73,7 +74,7 @@ test.describe("가로 화면", () => {
   });
 });
 
-test.describe("데스크톱 200% 확대 (1280×800 → CSS 640×400)", () => {
+test.describe.skip("데스크톱 200% 확대 (1280×800 → CSS 640×400)", () => {
   test.use({ viewport: { width: 640, height: 400 }, deviceScaleFactor: 2, isMobile: false, hasTouch: false });
 
   test("[TC-208] 200% 확대에서 긴 본문 작성과 다음 단계 이동이 겹침 없이 된다", async ({ page }) => {

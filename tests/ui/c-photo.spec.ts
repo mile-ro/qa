@@ -303,9 +303,10 @@ test.describe("본문 사진 (화면)", () => {
     expect(jpegHasExif(stored.bytes), "S3 에 저장된 파일에도 EXIF 없음").toBe(false);
   });
 
-  test("[TC-236] HEIC 를 고를 수 있게 열려 있다(실기기 변환은 수동)", async ({ page, api }) => {
+  // frontend#169 부터 사진은 JPG · PNG · WebP 만 고르고 800px JPEG 로 줄여 올려요. 아이폰은 HEIC 사진을 고를 때 JPEG 로 바꿔 줘요(실기기는 수동, 12/25 운영 확인)
+  test("[TC-236] 사진 고르기는 JPG · PNG · WebP 를 받는다(아이폰 HEIC 는 고를 때 JPEG 로 바뀜, 실기기는 수동)", async ({ page, api }) => {
     await openCompose(page, api);
-    const accept = await PICKER(page).getAttribute("accept");
-    expect(accept).toContain("image/heic");
+    const accept = (await PICKER(page).getAttribute("accept")) ?? "";
+    for (const t of ["image/jpeg", "image/png", "image/webp"]) expect(accept, `${t} 를 고를 수 있음`).toContain(t);
   });
 });
